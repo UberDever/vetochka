@@ -2,7 +2,20 @@ import Std
 
 /-! Executable case-lambda reference fragment. Run with Lean 4.19:
     lean RowClosures.lean
-    The examples at the end use kernel reduction. -/
+    The examples at the end use kernel reduction.
+
+    This is the case-application transition, through entry to the selected body.
+    Identifiers have synthetic tags and private keys; byte encoding and vf parsing
+    are abstracted. Row environments are materialized by single-step rewriting.
+    The input fragment uses a concrete header and a proper list of case slots, or
+    builds these as tree data. Progress and supplied shapes occupy the private slot.
+    This is a candidate representation. It exposes values at their row occurrences.
+    Fuel bounds recursive inspection; exhaustion is distinct from invalid application.
+
+    The mixedRows example fixes an explicit interpretation for simultaneous edits:
+    a newly filled row joins its siblings under the common renamed declaration.
+    Reconstruction in this model copies the public tree. Proving equivalence to a
+    separate runtime with deferred environments would require a second semantics. -/
 set_option maxRecDepth 8192
 set_option maxHeartbeats 8000000
 
@@ -147,9 +160,9 @@ def renamed (p : Plan) (i : Id) := ((p.find? (fun q => q.1 == i)).map Prod.snd).
 def renv (p : Plan) : Env := p.map fun (a,b) => (a, hole b)
 def changeHeader (p : Plan) (h : Header) : Header := h.map (List.map (renamed p))
 
-def plan (n : Nat) (keys : List Id) (whole : Tree) (entering : Env) : Option Plan := do
+def plan (n : Nat) (keys : List Id) (whole : Tree) (entering : Env) (reserved : Env := []) : Option Plan := do
   let sets ← entering.mapM fun x => freeIds n x.2
-  let used := identifiers whole ++ entering.flatMap (fun x => x.1 :: identifiers x.2)
+  let used := identifiers whole ++ (entering ++ reserved).flatMap (fun x => x.1 :: identifiers x.2)
   let mut chosen : Plan := []
   for i in keys do
     if sets.flatten.contains i then
@@ -167,7 +180,7 @@ def rewrite : Nat → Env → Tree → Option Tree
       let inner := e.filter fun p => !f.header.flatten.contains p.1
       let active ← f.rows.mapM fun r => do
         if let some (_, b) := row? f.header r then usedBindings n b inner else pure []
-      let p ← plan n f.header.flatten t active.flatten
+      let p ← plan n f.header.flatten t active.flatten e
       let rs ← f.rows.mapM fun r => do
         if let some (ps, b) := row? f.header r then
           let b' ← rewrite n (renv p) b
@@ -238,7 +251,7 @@ structure ClosedRow where
 def assemble (fuel : Nat) (h : Header) (rs : List ClosedRow) : Option Tree := do
   let raw := authored h (rs.map fun r => row r.pat r.body)
   let active ← rs.mapM fun r => usedBindings fuel r.body r.env
-  let p ← plan fuel h.flatten raw active.flatten
+  let p ← plan fuel h.flatten raw active.flatten (rs.flatMap ClosedRow.env)
   let rows ← rs.mapM fun r => do
     let replacements := r.env ++ renv p
     return row r.pat (← rewrite fuel replacements r.body)
@@ -344,6 +357,17 @@ def closureTrace : Option (Tree × Tree × Tree) := do
   let .entered other := applyCase 48 f (sym "p") | none
   return (decl, left, other)
 example : closureTrace = some (hole {a with prime := 1}, fork (hole a) leaf, sym "p") := by decide
+
+-- A rename must also avoid an otherwise unused substitution key. That key would
+-- become reachable if the first available-looking prime were chosen blindly.
+def reservedPrime : Option (Tree × Tree) := do
+  let a1 := {a with prime := 1}
+  let source := oneCase [a] (fork (hole a) (hole v))
+  let g ← rewrite 48 [(v, hole a), (a1, sym "unrelated")] source
+  let decl ← reflectAt g 0
+  let .entered answer := applyCase 48 g (sym "p") | none
+  return (decl, answer)
+example : reservedPrime = some (hole {a with prime := 2}, fork (sym "p") (hole a)) := by decide
 
 -- Previously installed a wins over the argument for the header's a.
 example : (assemble 48 [[a]] [⟨[wildcard], hole a, [(a, sym "old")]⟩]).map
