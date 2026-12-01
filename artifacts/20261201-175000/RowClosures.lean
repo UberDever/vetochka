@@ -45,14 +45,21 @@ def identifiers : Tree → List Id
   | _ => []
 
 abbrev Env := List (Id × Tree)
-def lookup (e : Env) (i : Id) : Option Tree :=
-  (e.find? (fun p => p.1 == i)).map Prod.snd
+def lookup : Env → Id → Option Tree
+  | [], _ => none
+  | (key, value) :: tail, i => if key == i then some value else lookup tail i
 def resolve (e : Env) (i : Id) : Tree := (lookup e i).getD (hole i)
-def install (e : Env) (i : Id) (v : Tree) : Env :=
-  if (lookup e i).isSome then e else (i, v) :: e
-
-theorem installed_wins (e : Env) (i : Id) (v old : Tree)
-    (h : lookup e i = some old) : install e i v = e := by simp [install, h]
+-- Local bindings are first in the actual substitution used by assemble.
+theorem installed_wins (localEnv extension : Env) (i : Id) (old : Tree)
+    (h : lookup localEnv i = some old) : lookup (localEnv ++ extension) i = some old := by
+  induction localEnv with
+  | nil => simp [lookup] at h
+  | cons p tail ih =>
+    rcases p with ⟨k, v⟩
+    by_cases same : (k == i) = true
+    · simpa [lookup, same] using h
+    · simp [lookup, same] at h ⊢
+      exact ih h
 
 theorem lookup_is_one_step (e : Env) (i : Id) (v : Tree)
     (h : lookup e i = some v) : resolve e i = v := by simp [resolve, h]
@@ -131,6 +138,10 @@ def nextPrime (i : Id) (used : List Id) : Id :=
   let attempts := (List.range (used.length + 1)).map fun k => {i with prime := k+1}
   (attempts.find? fun j => !used.contains j).getD {i with prime := used.length + 2}
 
+def usedBindings (n : Nat) (body : Tree) (e : Env) : Option Env := do
+  let uses ← freeIds n body
+  return e.filter fun p => uses.contains p.1
+
 abbrev Plan := List (Id × Id)
 def renamed (p : Plan) (i : Id) := ((p.find? (fun q => q.1 == i)).map Prod.snd).getD i
 def renv (p : Plan) : Env := p.map fun (a,b) => (a, hole b)
@@ -154,17 +165,25 @@ def rewrite : Nat → Env → Tree → Option Tree
     if let some i := asId t then return resolve e i
     if let some f := form? t then
       let inner := e.filter fun p => !f.header.flatten.contains p.1
-      let p ← if f.rows.any (fun r => (row? f.header r).isSome)
-              then plan n f.header.flatten t inner else pure []
+      let active ← f.rows.mapM fun r => do
+        if let some (_, b) := row? f.header r then usedBindings n b inner else pure []
+      let p ← plan n f.header.flatten t active.flatten
       let rs ← f.rows.mapM fun r => do
         if let some (ps, b) := row? f.header r then
           let b' ← rewrite n (renv p) b
           return row ps (← rewrite n inner b')
-        rewrite n e r
+        let filled ← rewrite n e r
+        if let some (ps, b) := row? f.header filled then
+          -- A newly assembled row uses the same common declaration as its siblings.
+          return row ps (← rewrite n (renv p) b)
+        return filled
       return fn f.state (headerTree (changeHeader p f.header)) rs
     match t with
     | .fork a b => return fork (← rewrite n e a) (← rewrite n e b)
     | _ => return t
+
+theorem rewrite_hole_once (n : Nat) (e : Env) (i : Id) :
+    rewrite (n+1) e (hole i) = some (resolve e i) := by cases e <;> rfl
 
 def bindSlot : List Id → Tree → Env
   | [i], v => [(i,v)]
@@ -218,7 +237,8 @@ structure ClosedRow where
   env : Env
 def assemble (fuel : Nat) (h : Header) (rs : List ClosedRow) : Option Tree := do
   let raw := authored h (rs.map fun r => row r.pat r.body)
-  let p ← plan fuel h.flatten raw (rs.flatMap ClosedRow.env)
+  let active ← rs.mapM fun r => usedBindings fuel r.body r.env
+  let p ← plan fuel h.flatten raw active.flatten
   let rows ← rs.mapM fun r => do
     let replacements := r.env ++ renv p
     return row r.pat (← rewrite fuel replacements r.body)
@@ -281,6 +301,11 @@ example : runTwo byShape (sym "fruit") leaf false = some (sym "fruit") := by dec
 example : applyCase 48 (authored [[a,right]] [row [sym ".leaf"] (hole a)]) leaf =
     .invalid := by decide
 
+-- The public partial keeps the header as holes and shows the supplied value at its use.
+example : applyCase 48 (oneCase [x,a] (hole x)) (sym "saved") =
+    .partialApp (fn (history [.fruit]) (headerTree [[x],[a]])
+      [row [wildcard,wildcard] (sym "saved")]) := by decide
+
 -- First-match wins even when both cases match.
 example : applyCase 48 (authored [[a]] [row [wildcard] (sym "first"),
     row [sym ".leaf"] (sym "second")]) leaf = .entered (sym "first") := by decide
@@ -323,6 +348,17 @@ example : closureTrace = some (hole {a with prime := 1}, fork (hole a) leaf, sym
 -- Previously installed a wins over the argument for the header's a.
 example : (assemble 48 [[a]] [⟨[wildcard], hole a, [(a, sym "old")]⟩]).map
     (fun f => applyCase 48 f (sym "new")) = some (.entered (sym "old")) := by decide
+
+-- Fill a whole missing row while substituting a reflected a into an existing row.
+-- That existing occurrence must keep the original a free. The incoming row declares
+-- its use together with the common header and must follow the common rename.
+def mixedRows : Option (Tree × Tree) := do
+  let template := fn leaf (headerTree [[a]]) [row [sym ".leaf"] (hole v), hole arm]
+  let g ← rewrite 48 [(v, hole a), (arm, row [wildcard] (hole a))] template
+  let .entered old := applyCase 48 g leaf | none
+  let .entered fresh := applyCase 48 g (sym "p") | none
+  return (old, fresh)
+example : mixedRows = some (hole a, sym "p") := by decide
 
 end Examples
 
