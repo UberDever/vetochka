@@ -1,0 +1,21 @@
+name: Check case-row semantics
+on:
+  pull_request:
+    paths:
+      - 'artifacts/20261201-175000/RowClosures.lean'
+      - '.github/workflows/check-row-closures.yml'
+permissions:
+  contents: read
+jobs:
+  lean:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check proofs with Lean 4.19
+        run: |
+          curl --fail --location --silent --show-error https://github.com/leanprover/lean4/releases/download/v4.19.0/lean-4.19.0-linux.tar.zst -o "$RUNNER_TEMP/lean.tar.zst"
+          tar --zstd -xf "$RUNNER_TEMP/lean.tar.zst" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/lean-4.19.0-linux/bin/lean" artifacts/20261201-175000/RowClosures.lean
