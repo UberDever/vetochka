@@ -1,347 +1,406 @@
 # v0 CESK
 
-A **definition** describes a kind of value. An **abbreviation** expands to another expression. A **helper function** computes a result from its inputs. Only the **transition rules** advance the machine.
+Presentation follows [Matt Might’s CESK machine](https://matt.might.net/articles/cesk-machines/).
 
-## 1. Definitions
-
-| Name | Meaning |
-| --- | --- |
-| **Name** | UTF-8 bytes used to name a link |
-| **Tree** | A leaf, a fruit, a fork, or a reference to a stored closure |
-| **Cursor** | A pair of a tree and the environment installed for inspection |
-| **Closure** | A stored pair of a tree and its captured environment |
-| **Reference** | The address of a stored closure |
-| **Environment** | An immutable map from names to declaration slots |
-| **Store** | A map from references to stored records |
-| **Effect** | The label emitted by a step. The empty effect is ε. |
+## State space
 
 ~~~text
-Slot            = Linked | Bound(reference)
-LookupResult    = Hole | Linked | Bound(reference)
-Cursor          = (tree, environment)
-Closure         = (tree, environment)
-State           = (control, environment, store, continuation)
+Name    = UTF8
+Tree    = Leaf | Fruit(bytes) | Fork(Tree, Tree) | Ref(Address)
+Slot    = Linked | Bound(Address)
+Env     = Name ⇀ Slot
+Cursor  = (Tree, Env)
+Field   = Relative(Tree) | Captured(Cursor)
+Store   = Address ⇀ (Tree or OpenLambda, Env)
 
-Control         = Enter(tree)
-                | ReadCallee(cursor)
-                | Return(reference)
-                | Next(clauses, body)
-                | Abort
+Control = Enter(Tree)
+        | ReadCallee(Cursor)
+        | Next(Clauses, Tree)
+        | Return(Address)
+        | Abort
 
-Frame           = Apply(operand reference)
-                | Bind(name, remaining clauses, body, prefix environment)
-Continuation    = list of frames, innermost first
+Frame   = Apply(operand: Address)
+        | Bind(name: Name, rest: Clauses, body: Tree, prefix: Env)
 
-Case            = (shape row, body reference)
-OpenLambda      = (defining environment, parameter positions,
-                   ordered cases, supplied argument references)
-
-Position        = (name) | (name, name)
-Shape           = .leaf | .fruit | .fork
-Pattern         = .* | Shape
+State   = (Control, Env, Store, List(Frame))
+Step    = (Effect, State)
+Effect  = ε | event
 ~~~
 
-An open lambda is stored as a contextual lambda value. Its case rows refer to the current body closures. An existing reference within a body still marks a closure boundary.
-
-## 2. Abbreviations and notation
-
 ~~~text
-C, E, S, K      = control, environment, store, continuation
-S[r]            = the record at reference r
-first((a, b))   = a
-second((a, b))  = b
-frame :: K      = frame pushed onto K
-[]              = empty list
-E[x ↦ r]        = shad(E, {x ↦ Bound(r)})
+Position   = One(Name) | Two(Name, Name)
+Pattern    = .* | .leaf | .fruit | .fork
+Case       = (patterns: List(Pattern), row: Address, body: Address)
+OpenLambda = (definition: Env, header: Address, parameters: List(Position),
+              cases: List(Case), arguments: List(Address))
 ~~~
 
-## 3. Helper functions
+A failed **require**, a match with no case, and **undefined** all make the current helper undefined. Calls propagate undefined unless matched explicitly. **step** maps it to terminal abort.
 
-### Install and close
+## Reading a contextual tree
+
+### Closures and environments
 
 ~~~text
-install(S: Store, q: Cursor) → Cursor
+install(S, (Ref(r), _)) = install(S, S[r])
+install(S, (t, E))      = (t, E)                  when t is raw
 
-install(S, (ref r, E)) = install(S, S[r])
-install(S, (t, E))     = (t, E)                   if t is a raw tree
+close(S, (Ref(r), _))   = (r, S)
+close(S, (t, E))        = allocate(S, (t, E))     when t is raw
 
+allocate(S, record)    = (r, S + {r ↦ record})    where r is fresh
 
-close(S: Store, q: Cursor) → (Reference, Store)
+env(S, r)              = second(S[r])
 
-close(S, (ref r, E)) = (r, S)
-close(S, (t, E))     = (r, S extended with r ↦ (t, E))
-                                                  if t is raw and r is fresh
+lookup(E, x)           = E[x]                    when x ∈ keys(E)
+lookup(E, x)           = Hole                    otherwise
+
+ext(E, D)[x]           = D[x]                    when x ∈ keys(D)
+                                                       and lookup(E, x) ∈ {Hole, Linked}
+ext(E, D)[x]           = lookup(E, x)            otherwise
+
+shad(E, D)[x]          = D[x]                    when x ∈ keys(D)
+shad(E, D)[x]          = lookup(E, x)            otherwise
+
+positionNames(Declare(x))    = [x]
+positionNames(Declare(x, y)) = [x, y]
 ~~~
 
-### Read names and follow links
+Each environment equation describes a fresh map. A result of **Hole** in a map equation means the key is absent.
+
+### Names, links, and shape
 
 ~~~text
-lookup(E: Environment, x: Name) → LookupResult
+identifierName(S, q) =
+  match install(S, q):
+    (Fork(tag, payload), E):
+      match inspect(S, (tag, E)):
+        (Fruit(".id"), _):
+          match inspect(S, (payload, E)):
+            (Fruit(x), _) when x ∈ UTF8 → x
+            _                            → NoName
+        _ → NoName
+    _ → NoName
 
-lookup(E, x) = E[x]         if x has an entry
-lookup(E, x) = Hole         otherwise
-
-
-identifierName(S: Store, q: Cursor) → Name or no match
-
-1. Install q.
-2. If the tree is a fork, inspect its two fields in that environment.
-3. If the head is .id and the payload is a UTF-8 fruit, return its bytes.
-4. Otherwise return no match.
-
-
-follow(S: Store, q: Cursor) → Cursor
-
-Let (t, E) = install(S, q).
-If identifierName(S, (t, E)) gives x and lookup(E, x) gives Bound(r),
-    follow(S, q) = follow(S, (ref r, E)).
-Otherwise,
-    follow(S, q) = q.
-
-
-inspect(S: Store, q: Cursor) → Cursor
+follow(S, q) =
+  let (t, E) = install(S, q)
+  match identifierName(S, (t, E)):
+    x: Name when lookup(E, x) = Bound(r)  → follow(S, (Ref(r), E))
+    _                                     → q
 
 inspect(S, q) = install(S, follow(S, q))
-~~~
 
-Reading a declaration uses **identifierName** to obtain its bytes. Reading an occurrence uses **lookup** on those bytes.
+shape(S, q) =
+  match inspect(S, q):
+    (Leaf, _)        → .leaf
+    (Fruit(_), _)    → .fruit
+    (Fork(_, _), _)  → .fork
+    (OpenLambda, _)  → .fork
 
-### Observe and project
-
-~~~text
-shape(S: Store, q: Cursor) → Shape
-
-Inspect q and read the outer tree:
-    leaf       → .leaf
-    fruit      → .fruit
-    fork       → .fork
-
-
-parts(S: Store, q: Cursor) → (Cursor, Cursor)
-
-If inspect(S, q) gives (fork(l, r), E),
-    parts(S, q) = ((l, E), (r, E)).
-
-
-project(S: Store, q: Cursor, side: left or right) → (Reference, Store)
+parts(S, q) =
+  match inspect(S, q):
+    (Fork(l, r), E)  → ((l, E), (r, E))
+    (F: OpenLambda, E) → parts(S, (lambdaView(F), E))
+    _               → undefined
 
 project(S, q, left)  = close(S, first(parts(S, q)))
 project(S, q, right) = close(S, second(parts(S, q)))
 ~~~
 
-An identifier in state **Hole** or **Linked** exposes its identifier fork. Inspecting an application exposes its structure.
+An unsupplied identifier remains a fork under **inspect**. **Follow** returns the final cursor with its closure boundary intact.
 
-### Combine environments
-
-~~~text
-ext(E: Environment, D: Environment) → Environment
-
-For each name x:
-    take D[x] if D has x and lookup(E, x) is Hole or Linked
-    otherwise take the entry from E
-
-
-shad(E: Environment, D: Environment) → Environment
-
-For each name x:
-    take D[x] if D has x
-    otherwise take the entry from E
-~~~
-
-### Decode v0 fields
-
-These helpers read immediate v0 fields in context. The outer tag selects the form. Field reads preserve explicit closure references. An entered reserved form with invalid fields takes the abort rule.
-
-| Function | Successful result | Required form |
-| --- | --- | --- |
-| **applicationFields(S, cursor)** | (callee cursor, operand cursor) | An outer $ with two ANF positions |
-| **lambdaFields(S, cursor)** | (defining environment, positions, ordered rows) | A lambda with at least one position and one row. Each row has one valid pattern per position, and .fork requires a pair of names. |
-| **binderFields(S, cursor)** | (clauses, body) | A binder with an ordered clause list and a body |
-| **clauseFields(S, cursor)** | (declaration name, RHS cursor) | A clause with a valid declaration identifier and a right-hand side |
-
-### Open a lambda
+### Read tree fields
 
 ~~~text
-openLambda(S: Store, f: Reference) → (OpenLambda, Store)
+first((x, y))  = x
+second((x, y)) = y
 
-Case 1. f is already open.
-    Return its stored record and S.
+listFields(S, q) =
+  match inspect(S, q):
+    (Leaf, _)       → []
+    (Fork(h, t), E) → (h, E) :: listFields(S, (t, E))
+    _                → undefined
 
-Case 2. f is a raw lambda closure.
-    Read its defining environment, positions, and ordered rows.
-    Form the case environment by extending an empty environment
-        with the defining environment, then shadowing each declared
-        name with Linked.
-    Allocate one body closure per row in that case environment.
-    Return the resulting open lambda with zero supplied arguments,
-        and the store containing the new body closures.
+tagOf(S, q) =
+  match install(S, q):
+    (F: OpenLambda, _) → :lambda
+    (Fork(h, _), E):
+      match inspect(S, (h, E)):
+        (Fruit(".id"), _) → .id
+        (Fork(k, _), H):
+          match inspect(S, (k, H)):
+            (Fruit(tag), _) → tag
+            _                → DataTag
+        _                 → DataTag
+    _                     → DataTag
+
+fields(S, q) =
+  match install(S, q):
+    (Fork(_, tail), E) → listFields(S, (tail, E))
+    _                  → undefined
+
+applicationFields(S, q) =
+  require tagOf(S, q) = $
+  let [callee, operand] = fields(S, q)
+  require anfAtom(S, callee) and anfAtom(S, operand)
+  (callee, operand)
+
+anfAtom(S, (Ref(_), _)) = true
+anfAtom(S, (t, E))       = tagOf(S, (t, E)) ∉ {$, :binder}
+    when t is raw
+
+resume(Relative(t), E) = (t, E)
+resume(Captured(q), E) = q
+
+defer(q, true)       = Captured(q)
+defer((t, _), false) = Relative(t)
+
+inspectField(S, field, E) =
+  let q = follow(S, resume(field, E))
+  let fixed = field is Captured or first(q) is Ref
+  (install(S, q), fixed)
+
+nextField(S, field, E) =
+  match inspectField(S, field, E):
+    ((Leaf, _), _)          → End
+    ((Fork(h, t), D), fixed) → More(defer((h, D), fixed), defer((t, D), fixed))
+    _                       → undefined
+
+deferredList(S, field, E) =
+  match nextField(S, field, E):
+    End              → []
+    More(head, tail) → head :: deferredList(S, tail, E)
+
+binderFields(S, q) =
+  require tagOf(S, q) = :binder
+  let (Fork(_, tail), E) = install(S, q)
+  let [clauses, body] = deferredList(S, Relative(tail), E)
+  (clauses, body)
+
+clauseFields(S, clause, prefix) =
+  let (declaration, rhs) = parts(S, resume(clause, prefix))
+  let x = identifierName(S, declaration)
+  require x is a Name
+  (x, rhs)
 ~~~
 
-A case row of an open lambda refers to its current body closure. A contextual subtree within a body keeps its own reference.
-
-### Supply one argument
+### Read lambda fields
 
 ~~~text
-argumentLinks(S: Store, position: Position, a: Reference)
-    → (new links, Store)
+lambdaFields(S, q) =
+  require tagOf(S, q) = :lambda
+  let (Fork(_, tail), E) = install(S, q)
+  let [private, header, ...rows] = deferredList(S, Relative(tail), E)
+  require inspect(S, resume(private, E)) has tree Leaf
+  let headerCursor = resume(header, E)
+  let positions = map(namesOfPosition(S), listFields(S, headerCursor))
+  require positions is nonempty and rows is nonempty
+  (headerCursor, positions, map(decodeRow(S, E, positions), rows))
 
-One name (x):
-    ({x ↦ Bound(a)}, S)
+namesOfPosition(S, position) =
+  match map(identifierName(S), listFields(S, position)):
+    [x]     when x is a Name        → Declare(x)
+    [x, y]  when x and y are Names  → Declare(x, y)
+    _                               → undefined
 
-Two names (x, y), by shape(S, a):
-    .leaf:  ({}, S)
-    .fruit: ({x ↦ Bound(a)}, S)
-    .fork:  let (l, S1) = project(S, a, left)
-            let (r, S2) = project(S1, a, right)
-            ({x ↦ Bound(l), y ↦ Bound(r)}, S2)
+readPattern(S, q) =
+  match inspect(S, q):
+    (Fruit(p), _) when p ∈ {.*, .leaf, .fruit, .fork} → p
+    _                                                → undefined
 
-
-supply(S: Store, f: Reference, a: Reference) → (OpenLambda, Store)
-
-1. Open or resume f. Let i be its next argument position.
-2. Compute the argument links for position i.
-3. Create a fresh version of every case body closure.
-   Each new body keeps its tree and shadows its environment with the links.
-4. Append a to the supplied arguments and return the updated record.
-
-
-selectCase(S: Store, f: OpenLambda) → Reference or no match
-
-A row matches when, at every position i, its pattern is .*
-or equals the shape of the supplied argument at i.
-
-Return the body reference of the first matching row in written order.
+decodeRow(S, E, positions, row) =
+  let ((Fork(shapes, body), D), fixed) = inspectField(S, row, E)
+  let shapeRow = (shapes, D)
+  let patterns = map(readPattern(S), listFields(S, shapeRow))
+  require length(patterns) = length(positions)
+  require ∀i. patterns[i] = .fork ⇒ length(positionNames(positions[i])) = 2
+  (patterns, shapeRow, defer((body, D), fixed))
 ~~~
 
-## 4. Transition rules
+## Application
 
-Each rule gives its **premises**, followed by the **state transition**. Entering a raw tree selects one of identifier, application, binder, lambda, or ordinary data. Stores only gain fresh records. The symbol ε labels a pure step.
-
-### Enter a closure
-
-**Premise.** `S[r] = (t, captured)`.
+### Open and update
 
 ~~~text
-Enter(ref r), E, S, K
---- : ε
-Enter(t), captured, S, K
+openLambda(S, f) =
+  match S[f]:
+    (L: OpenLambda, _) → (L, S)
+    (raw, E):
+      let (header, positions, rows) = lambdaFields(S, (raw, E))
+      let (h, S1) = close(S, header)
+      let links = {x ↦ Linked | p ∈ positions, x ∈ positionNames(p)}
+      let bodyEnv = shad(ext({}, E), links)
+      let (cases, S2) = mapStore(S1, prepareCase(bodyEnv), rows)
+      (OpenLambda(E, h, positions, cases, []), S2)
+
+preserve(S, Relative(t)) = (t, S)
+preserve(S, Captured(q)) =
+  let (r, S1) = close(S, q)
+  (Ref(r), S1)
+
+prepareCase(bodyEnv)(S, (patterns, row, body)) =
+  let (rowRef, S1) = close(S, row)
+  let (t, S2) = preserve(S1, body)
+  let (bodyRef, S3) = allocate(S2, (t, bodyEnv))
+  ((patterns, rowRef, bodyRef), S3)
+
+linksFor(S, Declare(x), a) = ({x ↦ Bound(a)}, S)
+
+linksFor(S, Declare(x, y), a) =
+  let q = (Ref(a), env(S, a))
+  match shape(S, q):
+    .leaf  → ({}, S)
+    .fruit → ({x ↦ Bound(a)}, S)
+    .fork  →
+      let (l, S1) = project(S, q, left)
+      let (r, S2) = project(S1, q, right)
+      ({x ↦ Bound(l), y ↦ Bound(r)}, S2)
+
+extendCase(links)(S, (patterns, row, r)) =
+  let (body, E) = S[r]
+  let (r1, S1) = allocate(S, (body, shad(E, links)))
+  ((patterns, row, r1), S1)
+
+supply(S, f, a) =
+  let (OpenLambda(E, h, positions, cases, args), S1) = openLambda(S, f)
+  require length(args) < length(positions)
+  let position = positions[length(args)]
+  let (links, S2) = linksFor(S1, position, a)
+  let (updated, S3) = mapStore(S2, extendCase(links), cases)
+  (OpenLambda(E, h, positions, updated, args ++ [a]), S3)
+
+mapStore(S, f, []) = ([], S)
+mapStore(S, f, x :: rest) =
+  let (y, S1) = f(S, x)
+  let (ys, S2) = mapStore(S1, f, rest)
+  (y :: ys, S2)
 ~~~
 
-### Enter ordinary data
-
-**Premises.** The current raw tree is ordinary data or a lambda value. `close(S, (t, E)) = (r, S1)`.
+### Observe the open lambda
 
 ~~~text
-Enter(t), E, S, K
---- : ε
-Return(r), second(S1[r]), S1, K
+lambdaView(OpenLambda(_, header, _, cases, args)) =
+  [[Fruit(":lambda")], privateView(length(args)), Ref(header),
+   ...[Fork(Ref(row), Ref(body)) for (_, row, body) in cases]]
 ~~~
 
-### Enter an identifier
+Notation parameter: **privateView : Count → Tree**. The private byte encoding belongs to the v0 record format.
 
-**Premises.** The current raw tree is an identifier. `follow(S, (t, E)) = q` ends at a value or a hole. `close(S, q) = (r, S1)`.
+### Select the case
 
 ~~~text
-Enter(t), E, S, K
---- : ε
-Return(r), second(S1[r]), S1, K
+matches(S, patterns, args) =
+  ∀i. patterns[i] = .* or patterns[i] = shape(S, (Ref(args[i]), env(S, args[i])))
+
+selectCase(S, OpenLambda(_, _, positions, cases, args)) =
+  require length(args) = length(positions)
+  let matching = [body for (row, _, body) in cases where matches(S, row, args)]
+  require matching is nonempty
+  first(matching)
 ~~~
 
-If following ends at **Linked**, take the abort rule. An application-shaped value reached by following a link is returned.
+## Injection and machine step
 
-### Enter an application
-
-**Premises.** The program counter selects the outer $. `applicationFields(S, (t, E)) = (callee, operand)`. `close(S, operand) = (a, S1)`.
+### Initial and final states
 
 ~~~text
-Enter(t), E, S, K
---- : ε
-ReadCallee(callee), E, S1, Apply(a) :: K
+inject(S, q) =
+  let (t, E) = install(S, q)
+  require tagOf(S, (t, E)) = $
+  (Enter(t), E, S, [])
+
+final((Return(r), E, S, [])) = Value(r, S)
+final((Abort, E, S, []))     = Error
 ~~~
 
-### Read the callee
+### Step
 
-**Premises.** `follow(S, callee) = q` leads to a lambda value. `close(S, q) = (f, S1)`.
+Final states have no successor. A failed requirement or an undefined helper in **stepCase** takes the abort step.
 
 ~~~text
-ReadCallee(callee), E, S, Apply(a) :: K
---- : ε
-Return(f), second(S1[f]), S1, Apply(a) :: K
+step(C, E, S, K) =
+  match final((C, E, S, K)):
+    Value(_, _) or Error → NoStep
+    undefined:
+      match stepCase(C, E, S, K):
+        undefined → (ε, (Abort, E, S, []))
+        result    → result
 ~~~
-
-### Return a partial application
-
-**Premises.** `supply(S, f, a) = (updated, S0)` leaves positions to fill. Allocate `updated` at fresh reference `p` in store `S1`.
 
 ~~~text
-Return(f), E, S, Apply(a) :: K
---- : ε
-Return(p), second(S1[p]), S1, K
+stepCase(Enter(Ref(r)), E, S, K) =
+  let (t, captured) = S[r]
+  (ε, (Enter(t), captured, S, K))
+
+stepCase(Enter(t), E, S, K) =
+  match tagOf(S, (t, E)):
+    .id:
+      require identifierName(S, (t, E)) is a Name
+      let q = follow(S, (t, E))
+      let (u, U) = install(S, q)
+      match identifierName(S, (u, U)):
+        x: Name when lookup(U, x) = Linked → undefined
+        _ →
+          let (r, S1) = close(S, q)
+          (ε, (Return(r), env(S1, r), S1, K))
+
+    $:
+      let (callee, operand) = applicationFields(S, (t, E))
+      let (a, S1) = close(S, operand)
+      (ε, (ReadCallee(callee), E, S1, Apply(a) :: K))
+
+    :binder:
+      let (clauses, body) = binderFields(S, (t, E))
+      (ε, (Next(clauses, body), E, S, K))
+
+    _:
+      let (r, S1) = close(S, (t, E))
+      (ε, (Return(r), env(S1, r), S1, K))
+
+stepCase(ReadCallee(q), E, S, Apply(a) :: K) =
+  let callee = follow(S, q)
+  require tagOf(S, callee) = :lambda
+  let (f, S1) = close(S, callee)
+  (ε, (Return(f), env(S1, f), S1, Apply(a) :: K))
+
+stepCase(Return(r), E, S, frame :: K) =
+  applyKont(frame, r, S, K)
+
+stepCase(Next(clauses, body), E, S, K) =
+  match nextField(S, clauses, E):
+    End:
+      let (t, bodyEnv) = resume(body, E)
+      (ε, (Enter(t), bodyEnv, S, K))
+    More(clause, rest):
+      let (x, (rhs, rhsEnv)) = clauseFields(S, clause, E)
+      (ε, (Enter(rhs), rhsEnv, S, Bind(x, rest, body, E) :: K))
 ~~~
 
-### Enter the selected case
-
-**Premises.** `supply(S, f, a) = (updated, S1)` fills the last position. `selectCase(S1, updated) = r`. `S1[r] = (body, caseEnvironment)`.
+### Apply a continuation
 
 ~~~text
-Return(f), E, S, Apply(a) :: K
---- : ε
-Enter(body), caseEnvironment, S1, K
+applyKont(Apply(a), f, S, K) =
+  let (updated, S1) = supply(S, f, a)
+  match updated:
+    OpenLambda(E, _, positions, _, args) when length(args) < length(positions):
+      let (p, S2) = allocate(S1, (updated, E))
+      (ε, (Return(p), E, S2, K))
+
+    OpenLambda(_, _, positions, _, args) when length(args) = length(positions):
+      let r = selectCase(S1, updated)
+      let (body, caseEnv) = S1[r]
+      (ε, (Enter(body), caseEnv, S1, K))
+
+applyKont(Bind(x, rest, body, prefix), r, S, K) =
+  let E = shad(prefix, {x ↦ Bound(r)})
+  (ε, (Next(rest, body), E, S, K))
 ~~~
 
-### Enter a binder
+A return through an identifier carries the contextual value even when its tree is an application. A binder continuation stores that result and runs the next clause in its saved prefix extended with the binding. Passive inspection of a binder uses the context already installed at its fields.
 
-**Premise.** `binderFields(S, (t, E)) = (clauses, body)`.
+### Effects
 
 ~~~text
-Enter(t), E, S, K
---- : ε
-Next(clauses, body), E, S, K
+effectTrace([(η1, s1), ..., (ηn, sn)]) =
+  [ηi | i in 1..n and ηi ≠ ε]
 ~~~
-
-### Enter the next right-hand side
-
-**Premise.** `clauseFields(S, (clause, E)) = (x, (rhs, rhsEnvironment))`.
-
-~~~text
-Next(clause :: rest, body), E, S, K
---- : ε
-Enter(rhs), rhsEnvironment, S, Bind(x, rest, body, E) :: K
-~~~
-
-### Install the binding
-
-~~~text
-Return(r), E, S, Bind(x, rest, body, prefix) :: K
---- : ε
-Next(rest, body), prefix[x ↦ r], S, K
-~~~
-
-### Enter the binder body
-
-~~~text
-Next([], body), E, S, K
---- : ε
-Enter(body), E, S, K
-~~~
-
-Inspection of an unentered binder uses its defining environment. During execution, each Bind frame keeps its prefix, and the final Next enters the body in the completed environment.
-
-### Abort
-
-**Premise.** It is an error if execution reaches a malformed reserved form, an inapplicable callee, a linked identifier awaiting a value, or a saturated lambda with no matching case.
-
-~~~text
-C, E, S, K
---- : ε
-Abort, E, S, []
-~~~
-
-## 5. Terminal states and effects
-
-| State | Outcome |
-| --- | --- |
-| Return(r), E, S, [] | Return contextual value r |
-| Abort, E, S, [] | Abort the execution |
-
-The effect trace is the sequence of nonempty transition labels in order.
