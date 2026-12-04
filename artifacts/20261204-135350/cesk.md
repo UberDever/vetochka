@@ -1,159 +1,304 @@
-# v0 CESK draft
+# v0 CESK
 
-This machine runs v0 trees directly. Application, binder execution, and the entry into a selected lambda body are control operations on contextual trees. Structural inspection uses the same closure boundaries as execution.
+## State
 
-## State and effects
+$$
+\begin{gathered}
+\langle C,E,S,K\rangle \xrightarrow{\eta} \langle C',E',S',K'\rangle,
+\qquad \eta\in\{\varepsilon\}\cup\mathsf{Effects}\\
+q=(t,E),\qquad S(r)=(t_r,E_r),\qquad E_r=\pi_2 S(r)\\
+E:\mathrm{UTF8}\rightharpoonup \{\mathsf{linked}\}\cup\mathrm{Ref},\qquad E(x)=\bot\ (x\notin\operatorname{dom}E)\\
+C ::= \mathsf{Enter}(t)\mid\mathsf{Read}(q)\mid\mathsf{Return}(r)
+       \mid\mathsf{Next}(B,t)\mid\mathsf{Abort}\\
+K ::= []\mid\mathsf{Apply}(r)::K\mid\mathsf{Bind}(x,B,t,E)::K\\
+\mathsf{final}(\langle\mathsf{Return}(r),E,S,[]\rangle)=r,
+\qquad \mathsf{final}(\langle\mathsf{Abort},E,S,[]\rangle)=\mathsf{error}
+\end{gathered}
+$$
 
-```text
-Control, Environment, Store, Kontinuation
---- : Effect
-Control', Environment', Store', Kontinuation'
-```
+$$
+\begin{aligned}
+S\preceq S'
+&\iff \operatorname{dom}S\subseteq\operatorname{dom}S'
+ \land \forall r\in\operatorname{dom}S,\ S'(r)=S(r),\\
+\mathsf{trace}&=\operatorname{filter}_{\ne\varepsilon}(\eta_1,\eta_2,\ldots).
+\end{aligned}
+$$
 
-- **Control** selects a tree to enter, reads a callee, returns a contextual value, continues a binder, or records an abort.
-- **Environment** is the context currently installed at the selected occurrence.
-- **Store** contains closure records and immutable environment snapshots. A closure carries a tree and its environment. A lambda activation also carries its supplied argument positions and the current closure for each case body.
-- **Kontinuation** contains pending application and binder frames. A frame retains any contextual operand or environment it needs when execution returns to it.
+## Context
 
-The rules below emit `ε`, the empty effect. A transition that emits a side effect puts that effect on the label. The effect trace collects the emitted labels in step order. Concrete effect-producing operations can extend this transition relation.
+$$
+\begin{aligned}
+\operatorname{install}_S(\mathsf{ref}\,r,E)&=\operatorname{install}_S(S(r)),\\
+\operatorname{install}_S(t,E)&=(t,E) &&(t\text{ raw}),\\
+\operatorname{close}_S(\mathsf{ref}\,r,E)&=(r,S),\\
+\operatorname{close}_S(t,E)&=(r,S[r\mapsto(t,E)])
+ &&(t\text{ raw},\ r\notin\operatorname{dom}S).
+\end{aligned}
+$$
 
-`Return(V)` with an empty continuation completes execution with `V`. `Abort` is terminal. Allocation uses a fresh store address. The choice of address has no bearing on the transitions apart from consistent reference identity.
+$$
+\frac{S(r)=(t_r,E_r)}
+{\langle\mathsf{Enter}(\mathsf{ref}\,r),E,S,K\rangle
+ \xrightarrow{\varepsilon}\langle\mathsf{Enter}(t_r),E_r,S,K\rangle}
+$$
 
-## Contextual access
+$$
+\begin{aligned}
+(t,E_t)&=\operatorname{view}_S(q),\qquad t=\operatorname{fork}(u,v)\\
+\operatorname{parts}_S(q)&=((u,E_t),(v,E_t)),\\
+\operatorname{project}_S(q,i)&=\operatorname{close}_S(\pi_i\operatorname{parts}_S(q)).
+\end{aligned}
+$$
 
-An internal tree cursor consists of an occurrence and its installed environment. A raw child continues in that environment. Crossing a closure reference installs the referenced environment and moves to its tree. This applies when entering an expression, reading a tag, reading an identifier payload, and taking a fork apart in triage.
+The field accessors below inspect v0 trees through these cursors. They preserve explicit references. For a contextual accessor, $r$ abbreviates $(\mathsf{ref}\,r,E_r)$.
 
-```text
-S[r] = closure(t, E_r)
-Enter(ref r), E, S, K
---- : ε
-Enter(t), E_r, S, K
-```
+## Names
 
-A projected case body with a closure reference crosses this same boundary. A contextual subtree within the body keeps its own reference when the body is opened or applied.
+$$
+\begin{aligned}
+\operatorname{name}_S(q)=x
+&\iff \operatorname{install}_S(q)=(\operatorname{fork}(h,n),E_t),\\
+&\phantom{\iff}\land\ \operatorname{view}_S(h,E_t)=(\mathtt{.id},E_h)\\
+&\phantom{\iff}\land\ \operatorname{view}_S(n,E_t)=(x,E_n)
+ \land x\in\mathrm{UTF8}.
+\end{aligned}
+$$
 
-When a child is carried out as a value, retain its context. A child already represented by a closure reference retains that reference. A raw child carried outside its parent becomes a closure with the environment installed at the child. Thus a projected identifier travels with its closure boundary.
+$$
+\begin{gathered}
+\operatorname{slot}_S(q)=
+\begin{cases}
+E_t(x) & \operatorname{install}_S(q)=(t,E_t),\
+          \operatorname{name}_S(q)=x,\\
+\bot & \text{otherwise},
+\end{cases}\\
+\bot\quad\text{hole for an identifier},\qquad
+\mathsf{linked}\quad x=x,\qquad
+r\quad x=r.
+\end{gathered}
+$$
 
-In the rules, `close(t,E)` denotes this operation and may allocate in `S`. `view` means contextual structural inspection. It can cross closure boundaries, follow bound links, and project fields. It leaves application-shaped data in place. The rules describe `view` as an auxiliary operation. An implementation can expose its individual traversal moves in a trace.
+$$
+\begin{aligned}
+\operatorname{resolve}_S(q)&=
+\begin{cases}
+\operatorname{resolve}_S(\mathsf{ref}\,r,E_r) &
+ \operatorname{slot}_S(q)=r,\ S(r)=(t_r,E_r),\\
+q & \operatorname{slot}_S(q)\in\{\bot,\mathsf{linked}\},
+\end{cases}\\
+\operatorname{view}_S(q)&=\operatorname{install}_S(\operatorname{resolve}_S(q)),\\
+\operatorname{shape}_S(q)&=
+\begin{cases}
+\mathtt{.leaf} & \operatorname{view}_S(q)=(\mathsf{leaf},E_t),\\
+\mathtt{.fruit} & \operatorname{view}_S(q)=(b,E_t),\ b\text{ bytes},\\
+\mathtt{.fork} & \operatorname{view}_S(q)=(\operatorname{fork}(u,v),E_t).
+\end{cases}
+\end{aligned}
+$$
 
-An identifier is the pair `~[.id,{name}]`. Lookup uses its UTF-8 bytes in the installed environment. When a name payload itself contains a contextual reference, read the payload through that reference. Reading a declaration obtains the name bytes from its identifier pair. Looking up an occurrence uses those bytes as the key. Neither operation changes the bytes in the tree.
+$$
+\frac{
+ \begin{gathered}
+ \operatorname{name}_S(t,E)=x\quad q=\operatorname{resolve}_S(t,E)\\
+ \operatorname{slot}_S(q)\ne\mathsf{linked}\quad \operatorname{close}_S(q)=(r,S')
+ \end{gathered}
+}{
+ \langle\mathsf{Enter}(t),E,S,K\rangle \xrightarrow{\varepsilon}
+ \langle\mathsf{Return}(r),E_r,S',K\rangle
+}
+$$
 
-There are three lookup states:
+$$
+\operatorname{name}_S(t,E)\downarrow
+\quad\land
+\operatorname{slot}_S(\operatorname{resolve}_S(t,E))=\mathsf{linked}
+\quad\Longrightarrow\quad
+\mathsf{error}
+$$
 
-| State | Structural view | At the program counter |
-| --- | --- | --- |
-| Hole | The identifier fork in its context | Return the contextual identifier |
-| Linked | The identifier fork in its context | Abort because the declaration has no supplied value |
-| Bound | Follow the link and inspect the resulting contextual value | Follow the link and return the resulting contextual value |
+## Environment composition
 
-A fork case can therefore take apart a hole or a linked identifier. An application-shaped value reached through a link returns as that value. It is eligible for execution on a separate explicit entry.
+$$
+\begin{aligned}
+(E\operatorname{ext}D)(x)&=
+\begin{cases}
+D(x)&x\in\operatorname{dom}D,\ E(x)\in\{\bot,\mathsf{linked}\},\\
+E(x)&\text{otherwise},
+\end{cases}\\
+(E\operatorname{shad}D)(x)&=
+\begin{cases}
+D(x)&x\in\operatorname{dom}D,\\
+E(x)&\text{otherwise}.
+\end{cases}
+\end{aligned}
+$$
 
-## Environments
-
-`ext` adds absent entries and fills unfilled entries. `shad` installs incoming entries, including at a name that already has an entry. Construct new environments by applying these operations in order. Published snapshots and their retained links stay immutable.
-
-Write `E[x ↦ V]` for a fresh environment formed by inheriting `E` and then shadowing `x` with the contextual value `V`. Write `x=x` for a linked declaration awaiting an argument. During lambda opening, install the defining extension before installing declaration links, so the local declaration masks an inherited entry of the same spelling.
+$$
+\begin{aligned}
+E[x\mapsto r]&=E\operatorname{shad}\{x\mapsto r\},\\
+E_{\mathrm{case}}&=(\varnothing\operatorname{ext}E_{\lambda})
+  \operatorname{shad}\{x\mapsto\mathsf{linked}\mid x\in\mathrm{params}\}.
+\end{aligned}
+$$
 
 ## Entry and application
 
-To execute an application tree, select its outer `$` at the program counter. Contextually read the tag and fields of that occurrence. The callee and operand are ANF positions. A nested computation cannot be entered from either position. An application closure can occupy an operand position as data.
+Explicit entry selects the outer $\mathtt{\$}$ only. Application fields are ANF positions.
 
-On an entered `$`, carry the operand from the application site with its context. Then read the callee. Reading the callee follows its links to a value without entering its tree. The saved operand keeps the application-site context while the callee lookup crosses its own boundaries.
+$$
+\frac{
+ \operatorname{app}_S(t,E)=(q_f,q_a)\qquad
+ \operatorname{close}_S(q_a)=(a,S')
+}{
+ \langle\mathsf{Enter}(t),E,S,K\rangle \xrightarrow{\varepsilon}
+ \langle\mathsf{Read}(q_f),E,S',\mathsf{Apply}(a)::K\rangle
+}
+$$
 
-```text
-A = close(operand, E_site)
-Enter($[callee, operand]), E_site, S, K
---- : ε
-ReadCallee(callee), E_site, S', Apply(A) :: K
-```
+$$
+\frac{
+ q=\operatorname{resolve}_S(q_f)\qquad
+ \operatorname{view}_S(q)\text{ is a lambda}\qquad
+ \operatorname{close}_S(q)=(f,S')
+}{
+ \langle\mathsf{Read}(q_f),E,S,\mathsf{Apply}(a)::K\rangle
+ \xrightarrow{\varepsilon}
+ \langle\mathsf{Return}(f),E_f,S',\mathsf{Apply}(a)::K\rangle
+}
+$$
 
-`$[callee, operand]` here names the fields of the selected application. It describes the transition on the v0 tree. The `Apply` frame waits for the contextual callee. A hole at this position, an unsupplied linked callee, or a resulting value without a lambda application contract is an error.
+$$
+\frac{
+ t\text{ is ordinary data or a lambda value}\qquad
+ \operatorname{close}_S(t,E)=(r,S')
+}{
+ \langle\mathsf{Enter}(t),E,S,K\rangle\xrightarrow{\varepsilon}
+ \langle\mathsf{Return}(r),E_r,S',K\rangle
+}
+$$
 
-```text
-V = view(close(callee, E))
-ReadCallee(callee), E, S, Apply(A) :: K
---- : ε                                  when V is a lambda value
-Return(V), E_V, S', Apply(A) :: K
-```
+## Case-lambdas
 
-Ordinary contextual results have their own return paths.
+Runtime record and opening rule, with stores threaded through allocations:
 
-```text
-V = close(t, E)
-Enter(t), E, S, K
---- : ε                                  when t is an ordinary value, including lambda data
-Return(V), E_V, S', K
+$$
+\begin{aligned}
+F &= \big\langle E_{\lambda},(p_1,\ldots,p_n),
+     ((m_1,r_1),\ldots,(m_k,r_k)),(a_1,\ldots,a_\ell)\big\rangle,\\
+n&\ge 1,\qquad k\ge 1,\qquad |p_i|\in\{1,2\},\\
+m_j&\in\{\mathtt{.*},\mathtt{.leaf},\mathtt{.fruit},\mathtt{.fork}\}^{n},\\
+m_{ji}=\mathtt{.fork}&\implies |p_i|=2.
+\end{aligned}
+$$
 
-Enter(identifier x), E, S, K
---- : ε                                  when following x yields contextual value V
-Return(V), E_V, S', K
-```
+$$
+\begin{aligned}
+\operatorname{open}_S(f)&=(F,S) &&\bigl(S(f)=(F,E_f)\bigr),\\
+\operatorname{lambda}_S(f)&=(E_\lambda,\bar p,((m_j,b_j))_{j=1}^k) &&\text{raw lambda},\\
+S_0&=S[r_j\mapsto(b_j,E_{\mathrm{case}})]_{j=1}^k,\qquad r_j\text{ fresh},\\
+\operatorname{open}_S(f)&=
+  \left(\langle E_\lambda,\bar p,((m_j,r_j))_{j=1}^k,()\rangle,S_0\right)
+  &&\text{raw lambda}.
+\end{aligned}
+$$
 
-For a hole, `V` is the contextual identifier itself. For a bound `x`, `V` is the contextual target. A linked identifier at the program counter aborts. Returning through an identifier link leaves an application-shaped target in `Return` mode. Opening the clauses of a lambda happens when the pending application supplies an argument.
+An opened lambda's case rows refer to its live $r_j$. A reference already inside $b_j$ retains its own boundary.
 
-## Lambda application and triage
+$$
+\begin{aligned}
+\beta_S((x),a)&=(\{x\mapsto a\},S),\\
+\beta_S((x,y),a)&=
+\begin{cases}
+(\{x\mapsto u,\ y\mapsto v\},S_v) & \operatorname{shape}_S(a)=\mathtt{.fork},\\
+(\{x\mapsto a\},S) & \operatorname{shape}_S(a)=\mathtt{.fruit},\\
+(\varnothing,S) & \operatorname{shape}_S(a)=\mathtt{.leaf},
+\end{cases}\\
+(u,S_u)&=\operatorname{project}_S(a,1),\qquad
+(v,S_v)=\operatorname{project}_{S_u}(a,2)
+\quad(\mathtt{.fork}).
+\end{aligned}
+$$
 
-Opening a lambda reads its header through the defining context. Its case bodies have separate closures. Each case closure extends the defining context and installs links for the declared parameters. During inspection, traversing a case row uses the current context until the walk reaches a case body closure. Crossing that boundary installs the body closure. The live case relations are therefore visible from the live body of a partial application.
+$$
+\begin{aligned}
+(F,S_0)&=\operatorname{open}_S(f),\qquad
+(\Delta,S_b)=\beta_{S_0}(p_{\ell+1},a),\\
+\bar a'&=(a_1,\ldots,a_\ell,a),\\
+S_0(r_j)&=(b_j,E_j),\qquad r'_j\text{ fresh for all }j,\\
+S_1&=S_b[r'_j\mapsto(b_j,E_j\operatorname{shad}\Delta)]_{j=1}^{k},\\
+F'&=\big\langle E_{\lambda},\bar p,((m_j,r'_j))_{j=1}^{k},\bar a'\big\rangle,\\
+\operatorname{supply}_S(f,a)&=(F',S_1),\\
+i_*&=\min\{j\mid \forall i,\
+ m_{ji}=\mathtt{.*}\ \lor\ m_{ji}=\operatorname{shape}_{S_1}(a'_i)\}
+ \qquad(|\bar a'|=n).
+\end{aligned}
+$$
 
-An application supplies one position. A single-name position gets a link to the entire operand closure. At a paired position, inspect the operand's contextual shape. A fork supplies both children, a fruit supplies the first name, and a leaf leaves both links pending. Each projected child retains the environment present at that child. A wildcard matches all three shapes.
+Each $\mathsf{Apply}$ transition opens a raw lambda or resumes its existing record, then performs the update above.
 
-Install the resulting argument links in fresh versions of **all** the case closures in one application step. The previous lambda activation remains reusable. When positions remain, return the updated partial application. When all positions have been supplied, select the first matching case in written order and enter its body. The program counter enters one body closure with the accumulated links.
+$$
+\frac{
+ (F',S_1)=\operatorname{supply}_S(f,a)\qquad |\bar a'|<n\qquad
+ S'=S_1[p\mapsto(F',E_\lambda)],\ p\text{ fresh}
+}{
+ \langle\mathsf{Return}(f),E_f,S,\mathsf{Apply}(a)::K\rangle
+ \xrightarrow{\varepsilon}
+ \langle\mathsf{Return}(p),E_\lambda,S',K\rangle
+}
+$$
 
-```text
-Return(F), E_F, S, Apply(A) :: K
---- : ε                                 when supply(F,A) yields a partial P
-Return(P), E_P, S', K
-
-Return(F), E_F, S, Apply(A) :: K
---- : ε                                 when supply(F,A) selects body B in E_B
-Enter(B), E_B, S', K
-```
-
-The `Apply` frame is consumed before body entry. A tail application in the selected body therefore continues with the enclosing `K`. The existing shape-row contract requires one shape per position and a paired position for `.fork`. It is an error if a row is malformed or every row fails to match.
+$$
+\frac{
+ (F',S')=\operatorname{supply}_S(f,a)\qquad |\bar a'|=n\qquad i_*\downarrow\qquad
+ S'(r'_{i_*})=(b_{i_*},E'_{i_*})
+}{
+ \langle\mathsf{Return}(f),E_f,S,\mathsf{Apply}(a)::K\rangle
+ \xrightarrow{\varepsilon}
+ \langle\mathsf{Enter}(b_{i_*}),E'_{i_*},S',K\rangle
+}
+$$
 
 ## Binders
 
-Inspection of an unentered binder exposes its clauses and body under its defining closure, with the ordinary rules for crossing any contextual children. An inspection installs no prefix bindings. Execution starts with that defining context and carries the current prefix in a continuation frame.
+$$
+\frac{\operatorname{binder}_S(t,E)=(B,b)}
+{\langle\mathsf{Enter}(t),E,S,K\rangle\xrightarrow{\varepsilon}
+ \langle\mathsf{Next}(B,b),E,S,K\rangle}
+$$
 
-`Next(clauses, body)` is an administrative control for an entered binder. It selects the next right-hand side at the program counter. Read the declaration name in the clause's context and remember the prefix for the continuation.
+$$
+\frac{\operatorname{clause}_S(c,E)=(x,t,E_t)}
+{\langle\mathsf{Next}(c::B,b),E,S,K\rangle\xrightarrow{\varepsilon}
+ \langle\mathsf{Enter}(t),E_t,S,\mathsf{Bind}(x,B,b,E)::K\rangle}
+$$
 
-```text
-Enter(binder(clauses, body)), E, S, K
---- : ε
-Next(clauses, body), E, S, K
+$$
+\frac{E'=E_p[x\mapsto r]}
+{\langle\mathsf{Return}(r),E_r,S,\mathsf{Bind}(x,B,b,E_p)::K\rangle
+ \xrightarrow{\varepsilon}\langle\mathsf{Next}(B,b),E',S,K\rangle}
+$$
 
-Next((x = rhs) :: rest, body), E, S, K
---- : ε
-Enter(rhs), E, S, Bind(x, rest, body, E) :: K
+$$
+\langle\mathsf{Next}([],b),E,S,K\rangle
+ \xrightarrow{\varepsilon}\langle\mathsf{Enter}(b),E,S,K\rangle
+$$
 
-E' = E_prefix[x ↦ V]
-Return(V), E_V, S, Bind(x, rest, body, E_prefix) :: K
---- : ε
-Next(rest, body), E', S', K
-
-Next(empty, body), E, S, K
---- : ε
-Enter(body), E, S, K
-```
-
-The selected right-hand side runs in the prefix before its own declaration is installed. Its returned value keeps its context, including when it is an application closure. The saved prefix supplies the environment for the next clause. The body gets the completed prefix. A binder publishes no partial binder value. A value created during a clause can retain that clause's prefix and escape through the body.
+$$
+\begin{gathered}
+E_0=E_{\mathrm{def}},\qquad E_i=E_{i-1}[x_i\mapsto r_i],\\
+\underbrace{E_0}_{\text{unentered binder view}},\qquad
+\underbrace{E_{i-1}}_{\text{RHS }i},\qquad
+\underbrace{E_n}_{\text{entered body}}.
+\end{gathered}
+$$
 
 ## Abort
 
-It is an error if an entered reserved form has malformed required fields. This includes a selected `$` with invalid application fields. Structural inspection can expose such a tree as data without taking its execution transition.
+It is an error if an entered reserved form is malformed, a callee is inapplicable, a selected identifier has an unsupplied link, or a saturated lambda has no matching case.
 
-```text
-C, E, S, K
---- : ε                  when execution of C encounters an error
-Abort, E, S, empty
-```
-
-An abort ends the current execution and discards all pending frames. Previously emitted effects remain in the trace.
-
-## Checks for an implementation
-
-- A lambda's free occurrence sees its defining relations even when the caller uses the same bytes for a binding of its own.
-- A projected partial case body retains its pending declaration links. A later application creates a fresh version and leaves the projected closure unchanged.
-- A constructed application can return as data and have its contextual tag recognized when separately entered.
-- A binder evaluates each right-hand side in the old prefix and stores the result in the new prefix. A closure created by a clause retains that old prefix when it escapes.
-- Lookup memoization returns the same contextual target under the same immutable environment and identifier bytes. It preserves the distinction between structural reading and control entry.
+$$
+\frac{\mathsf{error}(C,E,S,K)}
+{\langle C,E,S,K\rangle\xrightarrow{\varepsilon}
+ \langle\mathsf{Abort},E,S,[]\rangle}
+$$
