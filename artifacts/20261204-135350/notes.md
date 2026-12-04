@@ -67,3 +67,17 @@ Each selected application in this example has a lambda or identifier as callee a
 <!-- /anf-self-trace -->
 
 After the first lookup of `(C3, self)` reaches `C2`, a shortcut keyed by that closure and identifier can record the contextual result `C2`. The later walk through `C6` can use that result as soon as it reaches `C3`. A shortcut over stable links can cut repeat lookup work while retaining the original relations for inspection. Reclaiming the older closures also requires removing their original indirection edges where the inspection contract allows it. A collector can reclaim closures after those edges are removed.
+
+## Binder rules
+
+A binder carries its clauses and body in its defining closure `C0`. Inspection installs the closure boundaries it crosses. Inspecting the unentered binder exposes its clauses and body in `C0`, with the usual boundary rule for contextual children. The binder contributes no declaration links during inspection. An occurrence of `a` sees the binding in `C0` if present and is a hole otherwise.
+
+Entering a binder selects its first right-hand side at the program counter in `C0`. For clause `i`, the right-hand side runs in the prefix context `C_(i-1)`, and execution waits for its contextual result `V_i`. The declaration contributes a new binding only after that result returns. Create `C_i[x_i=V_i,ext=C_(i-1)]` by inheriting the prefix first and then installing the local binding. The next clause runs in `C_i`. Thus a right-hand side sees earlier clauses, including any earlier binding of its own spelling.
+
+Selecting a right-hand side is explicit execution. If that computation returns an application closure, the binder stores it as the result, with its own context. An abort ends the binder at the current clause.
+
+After the final clause, place the program counter on the body in `C_N`. For an empty clause list, `C_N` is `C0`. An intermediate prefix is execution state. The binder has no partially applied value. Any retained reference to the original binder still carries `C0`. A value created during a clause can retain that clause's prefix and carry it out through the body.
+
+In `=[a = (\[x] x)(.ok), b = a] b`, the first clause runs the application and binds `a` to `.ok`. The second clause reads `a` in the resulting prefix. The body then reads `b` in the completed context.
+
+In `=[a = .first, f = \[unused] ~[a,b], b = .last] f`, the lambda bound to `f` captures the prefix where `a` is bound and `b` is a hole. The binder returns the lambda, and a later call to it returns a contextual pair whose left child resolves to `.first` and whose right child remains a hole `b`.
