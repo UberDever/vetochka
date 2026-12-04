@@ -23,3 +23,47 @@ For example, `example.vf` can contain `(\[x] x)(.data)`. Pass `--execute` to ins
 The retained November [case-lambda experiment](../20261122-095953/case-lambdas/notes.md) also has binder and parser-issued identifier tests. This run uses the December rules and seeds ambient bindings in the harness. Application trees returned through identifier links remain contextual data. Binder execution and appliance-specific operator semantics are outside the experiment.
 
 The raw construction examples use a singleton tag head, including `[[{:id}], {x}]`, `[[{$}], f, x]`, and `[[{:lambda}], ~, header, row, ...]`. Source symbols lower to fruits that include the dot. This representation lets the experiment use primitive trees in the construction tests while the unified syntax chapter's full lowering is still open.
+
+## Follow-up audit
+
+### Inspecting a case body crosses its closure boundary
+
+Fork inspection enters the lambda in `C0`. Its case arm is visible in that context. Inspection that reaches the body must then install `C1`, just as execution does when it reaches the same occurrence. With `C0[y=.outer]` and a live body `C1[x=.first,y=y,ext=C0]{y}`, the body occurrence is linked through `C1`. The prototype projects the original body in `C0` instead, which exposes `.outer`. This is a prototype bug. Entering the linked `y` with `C1` installed aborts under (04.12.26, 6).
+
+### Resolve a constructed identifier's payload in its context
+
+The discussion writes a raw identifier as `~[.id,{name}]`. With both identifiers written explicitly, the constructed case row in the audit is `~[[.*],~[.id,~[.id,{name}]]]`. Reading the inner identifier in the builder's context yields the byte fruit `{name}`. This supplies the spelling for the outer identifier. Later, the outer occurrence follows its case link `name={hello}`. The prototype can defer the payload read into the case context and instead use `{hello}` as the spelling. The payload read and the outer occurrence need their respective contexts.
+
+### Constructing an application returns it
+
+The selected builder application returns the constructed application tree as its result. That is the expected end of that step. To obtain `.ok` from the constructed application, separately place the program counter on that application. The construction result itself behaves as intended.
+
+### ANF self-call and link shortening
+
+Each selected application in this example has a lambda or identifier as callee and a lambda or identifier as operand. The prefix shows the environment consulted or selected in each move. `>$` stays on the application being handled until the substitution enters the next body. Two consecutive lines may show the same active term when a lookup or body preparation changes the execution state.
+
+<!-- anf-self-trace -->
+```text
+>0,  C0[]{\self.self $ self} >$ (\self.self $ self)                     # select the opening application
+>0,  C0[]{\self.C1[self=self,ext=C0]{self $ self}} >$ (\self.self $ self) # prepare C1 with its declaration link
+>0,  C0[]{\self.C1[self=self,ext=C0]{self $ self}} >$ C2[]{\self.self $ self} # close the operand lambda in the empty context
+>C0, C1[self=C2,ext=C0]{self >$ self}                                  # bind C1.self to C2 and enter C1
+>C2, C1[self=C2,ext=C0]{self >$ self}                                  # follow the left self to callee C2
+>C2, C1[self=C2,ext=C0]{self >$ self}                                  # prepare C3[self=self,ext=C2]{self $ self}
+>C4, C1[self=C2,ext=C0]{self >$ C4[ext=C1]{self}}                       # close the right self in C1
+>C4, C3[self=C4,ext=C2]{self >$ self}                                  # bind C3.self to C4 and enter C3
+>C4, C3[self=C4,ext=C2]{self >$ self}                                  # start the callee lookup at C3.self, which leads to C4
+>C1, C3[self=C4,ext=C2]{self >$ self}                                  # C4 reads self through ext=C1
+>C2, C3[self=C4,ext=C2]{self >$ self}                                  # C1.self leads to callee C2
+>C2, C3[self=C4,ext=C2]{self >$ self}                                  # prepare C5[self=self,ext=C2]{self $ self}
+>C6, C3[self=C4,ext=C2]{self >$ C6[ext=C3]{self}}                       # close the right self in C3
+>C6, C5[self=C6,ext=C2]{self >$ self}                                  # bind C5.self to C6 and enter C5
+>C6, C5[self=C6,ext=C2]{self >$ self}                                  # start the callee lookup at C5.self, which leads to C6
+>C3, C5[self=C6,ext=C2]{self >$ self}                                  # C6 reads self through ext=C3
+>C4, C5[self=C6,ext=C2]{self >$ self}                                  # C3.self leads to C4
+>C1, C5[self=C6,ext=C2]{self >$ self}                                  # C4 reads self through ext=C1
+>C2, C5[self=C6,ext=C2]{self >$ self}                                  # C1.self leads to callee C2
+```
+<!-- /anf-self-trace -->
+
+After the first lookup of `(C3, self)` reaches `C2`, a shortcut keyed by that closure and identifier can record the contextual result `C2`. The later walk through `C6` can use that result as soon as it reaches `C3`. A shortcut over stable links can cut repeat lookup work while retaining the original relations for inspection. Reclaiming the older closures also requires removing their original indirection edges where the inspection contract allows it. A collector can reclaim closures after those edges are removed.
