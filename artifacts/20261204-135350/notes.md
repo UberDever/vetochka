@@ -1,5 +1,7 @@
 # v0 closure-relation evaluator
 
+The [v0 CESK draft](cesk.md) records the current application, triage, binder, and effect transition rules.
+
 This experiment covers lambda application, case selection, and contextual tree data. It uses direct lowering and runtime links under (04.12.26, 1), (04.12.26, 3), and (04.12.26, 4). Each case has a body closure. One argument step updates the declaration links in all body closures, and saturation enters the first matching body. The operand retains the application-site relations. A focused hole returns as an identifier in its context, and a focused linked declaration with no argument aborts.
 
 ## Run
