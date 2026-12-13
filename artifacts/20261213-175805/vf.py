@@ -73,11 +73,12 @@ def display(s, value, env=NIL):
         except UnicodeDecodeError:
             return "~{" + cell.hex(" ") + "}"
         return text if text.startswith(".") else "{" + text + "}"
-    tag = s.tag(ref)
+    tag = s.tag(ref, env)
     if tag == b".id":
         return name_of(s, ref, env).decode()
     if tag == b".i64":
-        return str(int.from_bytes(s[s.fields(ref)[0]], "little", signed=True))
+        payload, _ = inspect(s, s.fields(ref, env)[0], env)
+        return str(int.from_bytes(s[payload], "little", signed=True))
     if tag in (b".lambda", b".binder", b".$", b"$"):
         return f"<{tag.decode()} r{ref} in r{env}>"
     return f"~[{display(s, cell.left, env)}, {display(s, cell.right, env)}]"
@@ -88,8 +89,8 @@ def trace(state):
     cell = s[c]
     if isinstance(cell, Closure):
         label = f"Closure(r{cell.value}, r{cell.env})"
-    elif isinstance(s.tag(c), bytes):
-        label = s.tag(c).decode(errors="replace")
+    elif isinstance(tag := s.tag(c, e), bytes):
+        label = tag.decode(errors="replace")
     else:
         label = repr(cell)
     stack = ", ".join(f"r{x}" for x in k)

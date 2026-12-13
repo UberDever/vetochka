@@ -60,49 +60,66 @@ class Cells:
             yield pair.left
             ref = pair.right
 
-    def tag(self, ref):
+    def structure(self, ref, env):
+        """Read a structural position without walking its children as expressions."""
+        ref, env = self.inspect(ref, env, follow=False)
+        pair = self[ref]
+        # An identifier needs a payload slot. In particular, [operand] is
+        # the last cons of a list, even if operand itself denotes .id.
+        if isinstance(pair, Fork) and isinstance(self[pair.right], (Fork, Closure)):
+            return self.inspect(ref, env)
+        return ref, env
+
+    def tag(self, ref, env=NIL):
         pair = self[ref]
         if isinstance(pair, Fork):
-            return self[pair.left]
+            head, _ = self.structure(pair.left, env)
+            return self[head]
         return None
 
-    def split(self, ref):
+    def split(self, ref, env=NIL):
         """Keep the original head when constructing a partial or binder suffix."""
-        record = list(self.items(ref))
+        pair = self[ref]
+        record = [pair.left]
+        for field, site in self.elements(pair.right, env):
+            record.append(field if site == env else self.close(field, site))
         for i in range(3, len(record), 2):
-            if self[record[i]] == b".term":
+            marker, _ = self.structure(record[i], env)
+            if self[marker] == b".term":
                 return record[:i + 1], record[i + 1:]
         return record[:1], record[1:]
 
-    def fields(self, ref):
-        return self.split(ref)[1]
+    def fields(self, ref, env=NIL):
+        return self.split(ref, env)[1]
 
-
-    def application(self, ref):
-        fields = self.fields(ref)
+    def application(self, ref, env=NIL):
+        fields = self.fields(ref, env)
         if len(fields) != 2:
             raise Abort("expected a unary application")
         callee, operand = fields
         # A closed application is valid data in an operand position.
-        raw, _ = self.inspect(callee, NIL, follow=False)
-        for field in (raw, operand):
-            if self.tag(field) in (*APPLICATIONS, b".binder"):
+        raw, site = self.inspect(callee, env, follow=False)
+        for field, scope in ((raw, site), (operand, env)):
+            if self.tag(field, scope) in (*APPLICATIONS, b".binder"):
                 raise Abort("expected ANF fields")
         return callee, operand
 
     def binder(self, ref, site):
-        head, fields = self.split(ref)
+        head, fields = self.split(ref, site)
         if len(fields) != 2:
             raise Abort("expected clauses and body")
+        # A new binding may shadow the name used for the binder's own tag.
+        if not isinstance(self[head[0]], bytes):
+            head[0] = self.close(head[0], site)
         clauses, body = fields
-        cursor, env = self.inspect(clauses, site)
+        cursor, env = self.structure(clauses, site)
         if cursor == NIL:
             return head, None, NIL, body
 
         spine = self[cursor]
         if not isinstance(spine, Fork):
             raise Abort("invalid binder list")
-        clause, scope = self.inspect(spine.left, env)
+        clause, scope = self.structure(spine.left, env)
         pair = self[clause]
         if not isinstance(pair, Fork):
             raise Abort("invalid binder clause")
@@ -117,7 +134,7 @@ class Cells:
 
     def elements(self, ref, env):
         while True:
-            ref, env = self.inspect(ref, env)
+            ref, env = self.structure(ref, env)
             if ref == NIL:
                 return
             pair = self[ref]
@@ -128,9 +145,9 @@ class Cells:
 
     def name_of(self, value, env):
         value, env = self.inspect(value, env, follow=False)
-        if self.tag(value) != b".id":
+        if self.tag(value, env) != b".id":
             raise Abort("expected an identifier")
-        fields = self.fields(value)
+        fields = self.fields(value, env)
         if len(fields) != 1:
             raise Abort("invalid identifier")
         payload, _ = self.inspect(fields[0], env)
@@ -144,9 +161,9 @@ class Cells:
         return name
 
     def lambda_fields(self, ref, env):
-        if self.tag(ref) != b".lambda":
+        if self.tag(ref, env) != b".lambda":
             raise Abort("callee is not a lambda")
-        head, fields = self.split(ref)
+        head, fields = self.split(ref, env)
         if len(fields) < 3:
             raise Abort("lambda needs a header and at least one row")
         private, header, *rows = fields
@@ -159,7 +176,7 @@ class Cells:
             positions.append(names)
 
         # Provisional private encoding. List length gives the supplied count.
-        args = list(self.items(private))
+        args = [arg for arg, _ in self.elements(private, env)]
         if len(args) >= len(positions) or any(not isinstance(self[a], Closure) for a in args):
             raise Abort("invalid lambda progress")
         return head, header, positions, args, rows

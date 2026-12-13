@@ -33,9 +33,9 @@ def step(state: State) -> tuple[Ref, State | Ref]:
     if isinstance(cell, Closure):
         return NIL, State(cell.value, cell.env, s, k)
 
-    tag = s.tag(c)
+    tag = s.tag(c, e)
     if tag in APPLICATIONS:
-        callee, _ = s.application(c)
+        callee, _ = s.application(c, e)
         return NIL, State(callee, e, s, (s.close(c, e), *k))
     if tag == b".binder":
         _, clause, _, body = s.binder(c, e)
@@ -55,7 +55,8 @@ def resume(value: Ref, s: Store, k: tuple[Ref, ...]) -> State | Ref:
         return value
     pending, k = k[0], k[1:]
     tree, site = s.inspect(pending, NIL, follow=False)
-    if s.tag(tree) == b".binder":
+    tag = s.tag(tree, site)
+    if tag == b".binder":
         head, clause, tail, body = s.binder(tree, site)
         name = s.name_of(clause.left, site)
         prefix = s.seq(
@@ -65,9 +66,9 @@ def resume(value: Ref, s: Store, k: tuple[Ref, ...]) -> State | Ref:
         next_tree = s.seq(*head, tail, body) if tail else body
         return State(next_tree, prefix, s, k)
 
-    if s.tag(tree) not in APPLICATIONS:
+    if tag not in APPLICATIONS:
         raise Abort("invalid suspended computation")
-    _, arg = s.fields(tree)
+    _, arg = s.fields(tree, site)
     return apply(s, value, s.close(arg, site), k)
 
 
@@ -140,7 +141,7 @@ class Store(Cells):
             if isinstance(cell, Closure):
                 value, env = cell.value, cell.env
                 continue
-            if not follow or self.tag(value) != b".id":
+            if not follow or self.tag(value, env) != b".id":
                 return value, env
 
             name = self.name_of(value, env)

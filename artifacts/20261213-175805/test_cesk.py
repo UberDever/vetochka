@@ -158,6 +158,8 @@ class MachineTests(unittest.TestCase):
     def test_metadata(self):
         expr = r"[.$, .source-id, {f}, .term, \[x] x, .ok]"
         self.assertEqual(self.result(expr), ".ok")
+        expr = r"=[end = .term] [.$, .source-id, {f}, end, \[x] x, .ok]"
+        self.assertEqual(self.result(expr), ".ok")
 
     def test_dynamic_binder(self):
         expr = r"=[clauses = [~[x, .ok]]] [.binder, clauses, x]"
@@ -167,6 +169,41 @@ class MachineTests(unittest.TestCase):
         expr = r"""=[build = \[header,row] [.lambda, ~, header, row],
                      p = build([[x]]), f = p(~[[.*], x])] f(.payload)"""
         self.assertEqual(self.result(expr), ".payload")
+
+    def test_lambda_tag_in_defining_environment(self):
+        expr = "=[tag = .lambda, f = [tag, ~, [[x]], ~[[.*], x]]] f(.ok)"
+        self.assertEqual(self.result(expr), ".ok")
+        shadowed = "=[tag = .lambda, f = [tag, ~, [[x]], ~[[.*], x]], tag = .other] f(.ok)"
+        self.assertEqual(self.result(shadowed), ".ok")
+
+    def test_lambda_spine_from_binding(self):
+        expr = "=[tail = [~, [[x]], ~[[.*], x]], f = ~[.lambda, tail]] f(.ok)"
+        self.assertEqual(self.result(expr), ".ok")
+        indirect = """=[kind = .id, tail = [~, [[x]], ~[[.*], x]],
+                       f = ~[.lambda, [kind, {tail}]]] f(.ok)"""
+        self.assertEqual(self.result(indirect), ".ok")
+
+    def test_last_list_element_can_be_the_id_symbol(self):
+        self.assertEqual(self.result(r"(\[x] x)(.id)"), ".id")
+        self.assertEqual(self.result("=[x = .id, x = .ok] x"), ".ok")
+
+    def test_partial_keeps_spliced_header_context(self):
+        expr = """=[header = [[x], [y]], tail = [~, header, ~[[.*, .*], ~[x,y]]],
+                    header = ~, tag = .lambda, f = ~[tag, tail],
+                    tag = .other, p = f(.first)] p(.second)"""
+        self.assertEqual(self.result(expr), "~[.first, .second]")
+
+    def test_application_uses_argument_site_from_spine(self):
+        expr = r"=[f = \[x] x, a = .early, args = [f, a], a = .late, op = {.$}] ~[op, args]"
+        self.assertEqual(self.result(expr), ".early")
+
+    def test_dynamic_binder_tag_survives_resume(self):
+        expr = "=[tag = .binder] [tag, [~[tag, .other], ~[x, .ok]], x]"
+        self.assertEqual(self.result(expr), ".ok")
+
+    def test_dynamic_identifier_tag_and_spine(self):
+        expr = "=[kind = .id, fields = [{x}], x = .ok] ~[kind, fields]"
+        self.assertEqual(self.result(expr), ".ok")
 
     def test_two_position_triage(self):
         expr = r"""=[p = (\[~[h,t], ~[a,b]]
