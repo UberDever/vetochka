@@ -133,10 +133,7 @@ class Cells:
         fields = self.fields(value)
         if len(fields) != 1:
             raise Abort("invalid identifier")
-        payload = fields[0]
-        if self.tag(payload) == b".id":
-            payload = self.computed_name(payload, env)
-        payload, _ = self.inspect(payload, env)
+        payload, _ = self.inspect(fields[0], env)
         name = self[payload]
         if not isinstance(name, bytes):
             raise Abort("expected name bytes")
@@ -145,21 +142,6 @@ class Cells:
         except UnicodeDecodeError:
             raise Abort("invalid UTF-8 name") from None
         return name
-
-    def computed_name(self, payload, env):
-        """Provisional builder-first rule from the original experiment.
-
-        This also prefers an outer spelling over a same-named local parameter.
-        The two cases are tracked in the devlog for a separate scope decision.
-        """
-        if not env or self.tag(self[env].left) != b".extend":
-            return payload
-        parent, = self.fields(self[env].left)
-        tree, defining = self.inspect(parent, NIL, follow=False)
-        if self.tag(tree) != b".lambda":
-            return payload
-        spelling, _ = self.inspect(payload, defining)
-        return spelling if isinstance(self[spelling], bytes) else payload
 
     def lambda_fields(self, ref, env):
         if self.tag(ref) != b".lambda":

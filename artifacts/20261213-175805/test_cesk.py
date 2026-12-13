@@ -132,10 +132,28 @@ class MachineTests(unittest.TestCase):
         self.assertEqual(self.result(r"(\[x] ?[.*] .first ?[.leaf] .second)(~)"), ".first")
 
     def test_dynamic_identifier(self):
-        for name in ("имя", "name"):
-            expr = (r"=[build = \[name] [.lambda, ~, [[[.id, name]]], ~[[.*], [.id, name]]], "
-                    + "f = build({" + name + "})] f({hello})")
-            self.assertEqual(self.result(expr), "{hello}")
+        prefix = r"=[build = \[name] [.lambda, ~, [[[.id, name]]], ~[[.*], [.id, name]]], "
+        self.assertEqual(self.result(prefix + "f = build({имя})] f({hello})"), "{hello}")
+        # The header reads name in the builder. The body reads the new parameter.
+        expr = prefix + "f = build({name})] f({hello})"
+        self.assertEqual(self.result(expr), "hello")  # a hole named hello
+        self.assertEqual(self.result(expr, hello=".resolved"), ".resolved")
+
+    def test_computed_name_uses_current_case(self):
+        expr = r"=[name = {x}, x = .outer, y = .inner] (\[name] [.id, name])({y})"
+        self.assertEqual(self.result(expr), ".inner")
+
+    def test_closed_payload_supplies_only_the_spelling(self):
+        s = Store()
+        builder = s.seq(s.record(b".bind", s.put(b"name"), s.put(b"name")))
+        payload = close(s, inject("name", s).c, builder)
+        occurrence = s.record(b".id", payload)
+        case = s.seq(s.record(b".bind", s.put(b"name"), s.put(b"hello")))
+        result = run(State(occurrence, case, s))
+        self.assertEqual(display(s, result), "{hello}")
+
+    def test_unused_computed_name_is_lazy(self):
+        self.assertEqual(self.result(r"(\[x] .ok)([.id, missing])"), ".ok")
 
     def test_metadata(self):
         expr = r"[.$, .source-id, {f}, .term, \[x] x, .ok]"
