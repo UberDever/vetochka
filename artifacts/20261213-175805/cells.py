@@ -50,6 +50,7 @@ class Cells:
         self.cells = [None]
         self.refs = {}
         self.issued = {}
+        self.progress = {NIL: NIL}  # private fruit ref -> proper list ref
         self.run_id = uuid4().bytes
 
     def __getitem__(self, ref):
@@ -201,6 +202,14 @@ class Cells:
         value, scope = self.inspect(item, env, focused=True)
         return self.identity(value, scope)
 
+    def save_progress(self, args):
+        if not args:
+            return NIL
+        operands = self.seq(*args)
+        private = self.put(self.run_id + b"p" + operands.to_bytes(8, "big"))
+        self.progress[private] = operands
+        return private
+
     def lambda_tree_fields(self, ref, env):
         if self.tag(ref, env) != b".lambda":
             raise Abort("callee is not a lambda")
@@ -216,9 +225,11 @@ class Cells:
                 raise Abort("expected one or two names per position")
             positions.append(names)
 
-        # Provisional private encoding. List length gives the supplied count.
-        args = [arg for arg, _ in self.elements(private, env)]
-        if len(args) >= len(positions) or any(kind(a) not in (CLOSURE, LAMBDA) for a in args):
+        private, _ = self.inspect(private, env)
+        if private not in self.progress:
+            raise Abort("invalid lambda progress")
+        args = list(self.items(self.progress[private]))
+        if len(args) >= len(positions):
             raise Abort("invalid lambda progress")
         return head, header, positions, args, rows
 

@@ -21,6 +21,13 @@ In both cases the low three bits belong to the incoming reference.
 | `111` | Lambda(tree, env) | Return the reference to the continuation. A pending application supplies one argument to every case. |
 
 An application with parameters remaining returns another lambda.
+The progress field starts at `~`. A partial carries an opaque fruit that
+references the proper list of supplied operands in this store. The list
+determines the next parameter and supplies the arguments for final triage.
+When rebuilding a partial, copy the progress field unchanged. A copied row
+can reach its saved case closure through an identifier. The evaluator
+reuses that closure so earlier operands keep their original scope.
+
 VF inspection sees a fork headed by `.lambda` for both the tree and the lambda.
 
 The default store uses Python slots. `--packed` runs the same interpreter on one

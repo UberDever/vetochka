@@ -175,7 +175,7 @@ class MachineTests(unittest.TestCase):
         a, b = s.items(header)
         x, = s.items(a)
         _, r = s.items(b)
-        arg, = s.items(private)
+        arg, = s.items(s.progress[private])
         for row in rows:
             env = s[s[row].right].env
             self.assertEqual(lookup(s, env, s.identity(x, NIL)), arg)
@@ -184,6 +184,55 @@ class MachineTests(unittest.TestCase):
                                   ("~[.a,.b]", "~[.first, .b]"), ("~", ".first")):
             call = inject(f"p({operand})", s, bindings={"p": partial})
             self.assertEqual(display(s, run(call)), expected)
+
+    def test_rebuild_partial_with_copied_row(self):
+        for row in ("row", "copy(row)", "~[patterns,body]"):
+            with self.subTest(row=row):
+                source = r"""=[
+                    head = \[~[h,t]] ?[.fork] h, tail = \[~[h,t]] ?[.fork] t,
+                    copy = \[~[h,t]] ?[.fork] ~[h,t],
+                    f = \[x,y] ~[x,y], p = f(.a),
+                    t1 = tail(p), progress = head(t1), t2 = tail(t1), header = head(t2),
+                    rows = tail(t2), row = head(rows),
+                    patterns = head(row), body = tail(row),
+                    r = ROW, g = [.lambda,progress,header,r],
+                    b = g(.b), c = g(.c), d = p(.d)
+                ] ~[b,~[c,d]]""".replace("ROW", row)
+                self.assertEqual(self.result(source), "~[~[.a, .b], ~[~[.a, .c], ~[.a, .d]]]")
+
+    def test_copied_partial_row_does_not_capture_operand(self):
+        source = r"""=[
+            head = \[~[h,t]] ?[.fork] h, tail = \[~[h,t]] ?[.fork] t,
+            copy = \[~[h,t]] ?[.fork] ~[h,t],
+            f = \[x,y] ~[x,y],
+            t1 = tail(f), t2 = tail(t1), header = head(t2),
+            rest = tail(header), slot = head(rest), id = head(slot),
+            p = f(id), a = tail(p), progress = head(a),
+            b = tail(a), rows = tail(b), row = head(rows),
+            r = copy(row), g = [.lambda,progress,header,r]
+        ] g(.ok)"""
+        self.assertEqual(self.result(source), "~[y, .ok]")
+
+    def test_copied_rows_keep_progress_for_final_triage(self):
+        source = r"""=[
+            head = \[~[h,t]] ?[.fork] h, tail = \[~[h,t]] ?[.fork] t,
+            copy = \[~[h,t]] ?[.fork] ~[h,t],
+            f = \[~[l,r],x,y] ?[.leaf,.*,.*] ~[x,y] ?[.fork,.*,.*] ~[r,~[x,y]],
+            a = f(ARG), p = a(.a), t1 = tail(p), progress = head(t1),
+            t2 = tail(t1), header = head(t2), rows = tail(t2), row = head(rows),
+            rest = tail(rows), other = head(rest), one = copy(row), two = copy(other),
+            g = [.lambda,progress,header,one,two]
+        ] g(.b)"""
+        for arg, expected in (("~", "~[.a, .b]"), ("~[.l,.r]", "~[.r, ~[.a, .b]]")):
+            self.assertEqual(self.result(source.replace("ARG", arg)), expected)
+
+    def test_partial_progress_is_opaque_to_triage(self):
+        source = r"""=[
+            head = \[~[h,t]] ?[.fork] h, tail = \[~[h,t]] ?[.fork] t,
+            f = \[x,y] x, p = f(.secret), t = tail(p), progress = head(t),
+            probe = \[~[h,t]] ?[.fork] .exposed ?[.fruit] .private
+        ] probe(progress)"""
+        self.assertEqual(self.result(source), ".private")
 
     def test_extracting_partial_body_exposes_a_hole(self):
         state = inject(r"=[y = .outer] (\[x,y] y)(.a)")

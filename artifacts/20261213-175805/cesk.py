@@ -114,7 +114,7 @@ def apply(s: Store, function: Ref, operand: Ref, k: tuple[Ref, ...]) -> State | 
     args.append(operand)
     if len(args) < len(positions):
         arms = [s.put(Fork(patterns, body)) for _, patterns, body in cases]
-        partial = s.seq(*head, s.seq(*args), header, *arms)
+        partial = s.seq(*head, s.save_progress(args), header, *arms)
         return resume(s.put(Lambda(partial, definition)), s, k)
 
     for patterns, _, body in cases:
@@ -158,14 +158,7 @@ class Store(Cells):
             # wrap its body. Keep its bindings and link under the new header.
             body = pair.right
             if args:
-                if kind(body) != CLOSURE:
-                    raise Abort("missing partial body")
-                # Keep the original argument and declaration in the same
-                # layer. Replaying a second layer can capture an operand.
-                entries = list(self.items(self[body].env))
-                if (not entries or self[self[entries[0]].left] != b".extend"
-                        or entries[1:] != declarations):
-                    raise Abort("invalid lambda progress")
+                body = self.partial_body(body, site, declarations)
                 arms.append(self.put(Fork(self.close(pair.left, site), body)))
                 continue
             if kind(body) == LAMBDA:
@@ -178,8 +171,29 @@ class Store(Cells):
             env = self.seq(self.record(b".extend", parent), *declarations)
             saved = self.put(Closure(body, env))
             arms.append(self.put(Fork(self.close(pair.left, site), saved)))
-        tree = self.seq(*head, self.seq(*args), header, *arms)
+        tree = self.seq(*head, self.save_progress(args), header, *arms)
         return self.put(Lambda(tree, definition))
+
+    def partial_body(self, body, site, declarations):
+        """Recover the case through a copied row without entering the body."""
+        while True:
+            if kind(body) == CLOSURE:
+                saved = self[body]
+                entries = list(self.items(saved.env))
+                if entries:
+                    op, target, *_ = self.items(entries[0])
+                    if self[op] == b".extract":
+                        body = target
+                        continue
+                    if self[op] == b".extend" and entries[1:] == declarations:
+                        # Replaying this layer would let the lambda capture its operand.
+                        return body
+                body, site = saved.value, saved.env
+            if self.tag(body, site) != b".id":
+                raise Abort("invalid lambda progress")
+            body = self.lookup(site, self.identity(body, site))
+            if body in (HOLE, LINKED):
+                raise Abort("missing partial body")
 
     def extract(self, value: Ref, env: Ref) -> Ref:
         """A lazy view of a subtree. Ignore unfilled links at lookup time."""

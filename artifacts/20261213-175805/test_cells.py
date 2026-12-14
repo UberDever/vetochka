@@ -67,7 +67,7 @@ class RuntimeTags(unittest.TestCase):
         _, header, row = s.fields(state.c)
         progress = s.seq(s.close(s.put(b".x"), NIL))
         fake = s.record(b".lambda", progress, header, row)
-        with self.assertRaisesRegex(Abort, "missing partial body"):
+        with self.assertRaisesRegex(Abort, "invalid lambda progress"):
             run(State(fake, NIL, s))
 
     def test_copied_progress_must_match_case_bindings(self):
@@ -75,7 +75,7 @@ class RuntimeTags(unittest.TestCase):
         s = state.s
         partial = s[run(state)]
         _, header, row = s.fields(partial.value)
-        progress = s.seq(s.close(s.put(b".b"), NIL))
+        progress = s.save_progress([s.close(s.put(b".b"), NIL)])
         fake = s.record(b".lambda", progress, header, row)
         with self.assertRaisesRegex(Abort, "invalid lambda progress"):
             run(State(fake, NIL, s))
