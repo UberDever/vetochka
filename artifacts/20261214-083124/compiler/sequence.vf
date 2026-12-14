@@ -1,0 +1,6 @@
+# h(z) calls the earlier f twice and returns the second result.
+\[lit,ref,fn,call,let,seq,pair] [
+    let[f, fn[x, ref[x]],
+        let[h, fn[z, seq[call[ref[f], ref[z]], call[ref[f], ref[z]]]],
+            call[ref[h], lit[{7}]]]]
+]

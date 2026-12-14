@@ -1,0 +1,6 @@
+=[
+  f = \[x,~[l,r]] ?[.*,.leaf] l ?[.*,.fork] ~[x,l],
+  p = f(.zero),
+  missing = p(~),
+  q = f(missing)
+] q(~[.left,.right])

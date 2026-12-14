@@ -1,0 +1,6 @@
+# g(f({42}))
+\[lit,ref,fn,call,let,seq,pair] [
+    let[f, fn[x, ref[x]],
+        let[g, fn[y, ref[y]],
+            call[ref[g], call[ref[f], lit[{42}]]]]]
+]

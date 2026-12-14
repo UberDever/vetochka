@@ -1,0 +1,4 @@
+datatype[
+    Leaf[value(.i64)],
+    Node[left(~), value(.i64), right(~)]
+]

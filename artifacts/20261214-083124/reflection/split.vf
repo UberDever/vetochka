@@ -1,0 +1,8 @@
+=[
+  copy = \[~[h,t]] ~[h,t],
+  p = .outer,
+  f = [.lambda, ~, [[p]], ~[[.*], p]],
+  g = copy(f)
+] \[mode]
+    ?[.leaf] f(.x)
+    ?[.fruit] g(.x)

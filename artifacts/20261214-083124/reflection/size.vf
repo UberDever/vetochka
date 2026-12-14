@@ -1,0 +1,13 @@
+# November's 05-core-rows. Thread a list of successors through both visits.
+# Count forks and fruits. The empty byte string is still a fruit.
+=[
+    размер = \[сам, ~[левое,правое], хвост]
+        ?[.*, .leaf, .*] хвост
+        ?[.*, .fruit, .*] ~[.s,хвост]
+        ?[.*, .fork, .*] =[
+            дальше = сам(сам), справа = дальше(правое), слева = дальше(левое),
+            остаток = справа(хвост)
+        ] слева(~[.s,остаток]),
+    首个 = \[~[头,尾]] ?[.fork] 头 ?[.*] ~,
+    visit = размер(размер)
+] \[tree] =[count = visit(tree), size = count(~), first = 首个(tree)] ~[size,first]

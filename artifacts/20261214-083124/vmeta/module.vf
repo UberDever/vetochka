@@ -1,0 +1,74 @@
+# A module pass over a list of inert member[visibility, key](value) terms.
+\[source] =[
+    head = \[~[a,b]] ?[.fork] a,
+    tail = \[~[a,b]] ?[.fork] b,
+    second = \[xs] =[t = tail(xs)] head(t),
+    third = \[xs] =[t = tail(xs)] second(t),
+
+    # A pass returns a pair of the public names and the clauses for lookup.
+    # Inspect the two application nodes without calling either one.
+    read = \[self,~[decl,rest]]
+        ?[.*, .leaf] ~[~,~]
+        ?[.*, .fork] =[
+            recur = self(self),
+            next = recur(rest),
+            inner = second(decl),
+            spec = third(inner),
+            visibility = head(spec),
+            emit = \[flag]
+                ?[.leaf] next
+                ?[.fruit] =[
+                    key = second(spec),
+                    name = second(key),
+                    value = third(decl),
+                    names = head(next),
+                    clauses = tail(next)
+                ] ~[~[name,names], ~[~[key,value],clauses]]
+        ] emit(visibility),
+
+    # A temporary binder maps each previously seen key to a leaf.
+    # An unseen key is a hole, observable as an identifier fork.
+    check = \[self,seen,~[pair,rest]]
+        ?[.*, .*, .leaf] ~[~,seen]
+        ?[.*, .*, .fork] =[
+            key = head(pair),
+            probe = \[u] [.binder, seen, key],
+            hit = probe(~),
+            branch = \[~[tag,fields]]
+                ?[.leaf] =[name = second(key)] ~[[.duplicate, name],~]
+                ?[.fork] =[recur = self(self), more = recur(~[~[key,~],seen])] more(rest)
+        ] branch(hit),
+
+    collect = read(read),
+    table = collect(source),
+    names = head(table),
+    clauses = tail(table),
+    checks = check(check),
+    validate = checks(~),
+    checked = validate(clauses),
+    diagnostic = head(checked),
+    members = tail(checked),
+
+    # Publish a callable selector only after the check succeeds.
+    publish = \[~[tag,info]]
+        ?[.fork] diagnostic
+        ?[.leaf] \[~[key,path]]
+            ?[.leaf] names
+            ?[.fork] =[
+                select = \[~[t,f]]
+                    ?[.fork] =[
+                        probe = \[u] [.binder, members, key],
+                        hit = probe(~),
+                        found = \[~[k,v]]
+                            ?[.fork] =[name = second(key)] [.missing, name]
+                            ?[.leaf] =[
+                                lookup = \[u] [.binder, clauses, key],
+                                value = lookup(~),
+                                follow = \[~[step,rest]]
+                                    ?[.leaf] value
+                                    ?[.fork] value(path)
+                            ] follow(path)
+                    ] found(hit)
+                    ?[.*] [.selector, key]
+            ] select(key)
+] publish(diagnostic)

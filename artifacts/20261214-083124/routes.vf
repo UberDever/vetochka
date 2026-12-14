@@ -1,0 +1,9 @@
+# A decoder table. Read permission is captured before a local redefinition.
+# 00 and 10 read, 01 misses, 11 writes.
+\[lit,ref,fn,call,let,seq,pair] [
+    let[read, lit[{GET}],
+        let[branch, fn[other, pair[ref[read], ref[other]]],
+            let[read, lit[{POST}],
+                pair[call[ref[branch], lit[~]],
+                     call[ref[branch], ref[read]]]]]]
+]
