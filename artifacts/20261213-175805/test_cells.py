@@ -1,37 +1,48 @@
 """Private reference tags and their observable effects in CESK."""
 import unittest
+from io import StringIO
 from unittest.mock import patch
 
-from cells import Abort, Callable, Closure, Fork, NIL
+from cells import Abort, Lambda, Closure, Fork, NIL
 from cesk import State, Store, apply, run
-from vf import display, inject
+from vf import display, inject, trace
 
 
 class RuntimeTags(unittest.TestCase):
+    def test_trace_distinguishes_source_trees_from_runtime_lambda(self):
+        state = inject(r"=[f = \[x] x] f")
+        with patch("sys.stdout", new_callable=StringIO) as output:
+            fn = run(state, trace)
+            trace(State(fn, NIL, state.s))
+        labels = output.getvalue()
+        self.assertIn(" binder tree ", labels)
+        self.assertIn(" lambda tree ", labels)
+        self.assertIn(" Lambda(", labels)
+        self.assertEqual(display(state.s, fn).split()[0], "<.lambda")
+
     def test_cell_kinds(self):
         s = Store()
         fruit = s.put(b".lambda")
         tree = s.put(Fork(fruit, NIL))
         closed = s.close(tree, NIL)
-        fn = s.put(Callable(tree, NIL))
+        fn = s.put(Lambda(tree, NIL))
         refs = [NIL, tree, fruit, closed, fn]
         self.assertEqual([r & 7 for r in refs], [0, 1, 2, 6, 7])
         for r in refs:
             self.assertEqual(s.put(s[r]), r)
         self.assertIs(type(s[closed]), Closure)
-        self.assertIs(type(s[fn]), Callable)
+        self.assertIs(type(s[fn]), Lambda)
         self.assertEqual(s.shape(closed), s.shape(fn))
         with self.assertRaises(Abort):
             s[closed ^ 1]
 
-    def test_lookup_and_return_preserve_callable_without_evaluation(self):
+    def test_lookup_and_return_preserve_lambda_without_evaluation(self):
         state = inject(r"=[outer = .captured] \[x,y] ~[outer,~[x,y]]")
         s = state.s
         fn = run(state)
         identity = run(inject(r"\[v] v", s))
-        # Passing the evaluated value through aliases cannot require the
-        # construction cache or a second round of declaration linking.
-        with patch.object(s, "evaluate_lambda", side_effect=AssertionError("evaluated twice")):
+        # Returning a lambda through aliases must preserve its links.
+        with patch.object(s, "evaluate_lambda_tree", side_effect=AssertionError("evaluated twice")):
             saved = run(inject("=[a = f] identity(a)", s, bindings={"f": fn, "identity": identity}))
             self.assertEqual(saved, fn)
             partial = run(inject("f(.x)", s, bindings={"f": saved}))
@@ -41,7 +52,7 @@ class RuntimeTags(unittest.TestCase):
                 ans = run(inject(f"p({arg})", s, bindings={"p": partial}))
                 self.assertEqual(display(s, ans), f"~[.captured, ~[.x, {arg}]]")
 
-    def test_callable_as_a_case_body_keeps_its_identity(self):
+    def test_lambda_as_a_case_body_keeps_its_identity(self):
         s = Store()
         fn = run(inject(r"\[y] y", s))
         raw = inject(r"\[x] x", s).c

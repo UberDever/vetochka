@@ -35,8 +35,8 @@ as syntax. Consequently dispatch needs no host string comparisons.
 |---|---|
 | `lit[value]` | Return the value. Even an application can be literal data. |
 | `ref[key]` | Project a slot from the lexical stack. |
-| `fn[key,body]` | Build a unary lambda with a fresh parameter and a captured stack. |
-| `call[f,x]` | Generate a lambda with two sequential ANF bindings followed by application. |
+| `fn[key,body]` | Build a unary lambda tree with a fresh parameter and a captured stack. |
+| `call[f,x]` | Generate a lambda tree with two sequential ANF bindings followed by application. |
 | `let[key,value,body]` | Compile the value in the old scope and the body in the extended scope. |
 | `seq[a,b]` | Execute both codes in order, returning the second result. |
 | `pair[a,b]` | Produce a fork of both results. |
@@ -65,5 +65,5 @@ to `f`, call it with `{42}` into `t`, and return `t`. Change only the list const
 Here `suffix` was built earlier as `[~[t,[.$,f,{42}]]]`. The saved suffix
 keeps its construction scope. The completed prefix supplies the hole for
 `f` when the evaluator enters the suffix. Earlier versions lost that binding
-and aborted on the callee. The compiler still emits a local binder per call.
+and aborted on the callee. The compiler still emits a local binder tree per call.
 The regression checks that flat clause splicing works independently.

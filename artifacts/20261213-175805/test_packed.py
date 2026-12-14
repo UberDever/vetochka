@@ -2,7 +2,7 @@
 import struct
 import unittest
 
-from cells import CALLABLE, CLOSURE, INDIRECT, KIND_BITS, NIL, Fork, kind
+from cells import LAMBDA, CLOSURE, INDIRECT, KIND_BITS, NIL, Fork, kind
 from cesk import run
 from packed import PackedStore
 from vf import display, inject
@@ -13,7 +13,7 @@ class PackedCells(unittest.TestCase):
         s = PackedStore()
         state = inject(r"=[a = .outer, f = \[x,y] ~[a,~[x,y]]] f(.one)", s)
         partial = run(state)
-        self.assertEqual(kind(partial), CALLABLE)
+        self.assertEqual(kind(partial), LAMBDA)
         self.assertEqual(s.shape(partial)[0], b".fork")
         tree, env = s[partial].value, s[partial].env
         closed = s.close(tree, env)

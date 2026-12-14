@@ -7,8 +7,8 @@ from pathlib import Path
 import struct
 import sys
 
-from cells import (CALLABLE, CLOSURE, FORK, FRUIT, INDIRECT, KIND_BITS, NIL,
-                   Abort, Callable, Closure, Fork, kind)
+from cells import (LAMBDA, CLOSURE, FORK, FRUIT, INDIRECT, KIND_BITS, NIL,
+                   Abort, Lambda, Closure, Fork, kind)
 from cesk import Store
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "20261119-140102"))
@@ -35,7 +35,7 @@ class PackedStore(Store):
         elif isinstance(cell, Fork):
             tag, data = FORK, struct.pack("<HH", cell.left, cell.right)
         else:
-            tag = CALLABLE if isinstance(cell, Callable) else CLOSURE
+            tag = LAMBDA if isinstance(cell, Lambda) else CLOSURE
             data = struct.pack("<HH", cell.value, cell.env)
         offset = self.end
         end = offset + len(data)
@@ -74,5 +74,5 @@ class PackedStore(Store):
         offset = ref >> KIND_BITS
         if kind(ref) == FRUIT:
             return self.heap.fruit(offset)
-        record = {FORK: Fork, CLOSURE: Closure, CALLABLE: Callable}[kind(ref)]
+        record = {FORK: Fork, CLOSURE: Closure, LAMBDA: Lambda}[kind(ref)]
         return record(self.read_ref(offset, 0), self.read_ref(offset + 2, 0))

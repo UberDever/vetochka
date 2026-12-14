@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from cesk import (Abort, Callable, Closure, HOLE, LINKED, NIL, State, Store, close,
+from cesk import (Abort, Lambda, Closure, HOLE, LINKED, NIL, State, Store, close,
                   inspect, lookup, run, shape, step)
 from vf import display, inject
 
@@ -94,7 +94,7 @@ class MachineTests(unittest.TestCase):
         with self.assertRaises(Abort):
             run(inject("code(.x)", s, bindings=imports))
 
-    def test_construct_before_call_without_visiting_bodies(self):
+    def test_evaluate_lambda_tree_before_call_without_visiting_bodies(self):
         state = inject(r"""\[x,~[l,r]]
                             ?[.*,.leaf] undeclared
                             ?[.*,.fork] [.id, {malformed}]""")
@@ -124,7 +124,7 @@ class MachineTests(unittest.TestCase):
         self.assertEqual(len(s.issued), count)
         self.assertEqual(self.result(r"=[f = \[x] missing] f(.arg)"), "missing")
 
-    def test_callable_is_private_to_the_machine(self):
+    def test_lambda_is_private_to_the_machine(self):
         state = inject(r"\[x,y] x")
         s = state.s
         raw = s.close(state.c, state.e)
@@ -133,7 +133,7 @@ class MachineTests(unittest.TestCase):
         self.assertIs(type(s[raw]), Closure)
         for ref in (fn, partial):
             self.assertIsInstance(s[ref], Closure)
-            self.assertIsInstance(s[ref], Callable)
+            self.assertIsInstance(s[ref], Lambda)
             self.assertEqual(run(State(ref, NIL, s)), ref)
         for ref in (raw, fn, partial):
             kind, (head, _) = s.shape(ref)
@@ -205,7 +205,7 @@ class MachineTests(unittest.TestCase):
         with self.assertRaisesRegex(Abort, "expected an identifier"):
             self.result("=[p = .bogus] [.binder, [~[p, .ok]], p]")
 
-    def test_returned_row_relinks_at_construction(self):
+    def test_returned_row_relinks_at_evaluation(self):
         # The second slot is declared but unsupplied in the original call.
         expr = r"""=[
             head = \[~[h,t]] h, tail = \[~[h,t]] t,

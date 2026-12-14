@@ -1,4 +1,4 @@
-# Keep the invalid lambda in operand position until the selected path enters it.
+# Keep the invalid lambda tree in operand position until the selected path enters it.
 =[
   copy = \[~[h,t]] ?[.fork] ~[h,t],
   p = .outer

@@ -59,7 +59,7 @@ The compiler rule in (14.12.26, 13) distinguishes identity from linkage.
 
 | Transformation | Before the fix, direct / rebuilt | Now, both paths |
 |---|---|---|
-| [Copy a lambda's outer fork](reflection/split.vf) with `\[~[h,t]] ?[.fork] ~[h,t]` | `.x` / abort | Abort during construction because `p` already denotes `.outer` |
+| [Copy a lambda tree's outer fork](reflection/split.vf) with `\[~[h,t]] ?[.fork] ~[h,t]` | `.x` / abort | Abort during evaluation because `p` already denotes `.outer` |
 | [Copy a supplied row](reflection/installed.vf) | `.new` / `.old` | `.old` because the row captured a bound occurrence |
 | [Splice a saved clause list](compiler/splice.vf) | `{42}` / callee error | `{42}` because the prefix binds the hole in the suffix |
 

@@ -115,7 +115,10 @@ def trace(state):
     if isinstance(cell, Closure):
         label = f"{type(cell).__name__}(r{cell.value}, r{cell.env})"
     elif isinstance(tag := s.tag(c, e), bytes):
-        label = tag.decode(errors="replace")
+        if tag in (b".lambda", b".binder"):
+            label = tag[1:].decode() + " tree"
+        else:
+            label = tag.decode(errors="replace")
     else:
         label = repr(cell)
     stack = ", ".join(f"r{x}" for x in k)

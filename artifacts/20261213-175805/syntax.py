@@ -305,7 +305,7 @@ class Parser:
         params = self.comma_list("RBRACK")
         self.expect("RBRACK")
         if not params:
-            self.err("a lambda needs at least one named parameter")
+            self.err("a lambda tree needs at least one named parameter")
         if self.peek().kind == "ROW":
             rows = []
             while self.peek().kind == "ROW":

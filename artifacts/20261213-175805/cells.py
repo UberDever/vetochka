@@ -14,7 +14,7 @@ APPLICATIONS = (b".$", b"$")  # both spellings in the working draft
 # unbounded slot indices. Only the packed representation needs indirection.
 KIND_BITS = 3
 KIND_MASK = 0b111
-LEAF, FORK, FRUIT, INDIRECT, INLINE_FRUIT, KNOWN_FRUIT, CLOSURE, CALLABLE = range(8)
+LEAF, FORK, FRUIT, INDIRECT, INLINE_FRUIT, KNOWN_FRUIT, CLOSURE, LAMBDA = range(8)
 
 
 def kind(ref: Ref) -> int:
@@ -38,11 +38,11 @@ class Closure:
 
 
 @dataclass(frozen=True)
-class Callable(Closure):
-    """An evaluated lambda, including a partial application. Invisible to triage."""
+class Lambda(Closure):
+    """Runtime result of evaluating a lambda tree or partially applying a lambda."""
 
 
-_KINDS = {type(None): LEAF, Fork: FORK, bytes: FRUIT, Closure: CLOSURE, Callable: CALLABLE}
+_KINDS = {type(None): LEAF, Fork: FORK, bytes: FRUIT, Closure: CLOSURE, Lambda: LAMBDA}
 
 
 class Cells:
@@ -133,7 +133,7 @@ class Cells:
                 raise Abort("expected ANF fields")
         return callee, operand
 
-    def binder(self, ref, site):
+    def binder_tree(self, ref, site):
         head, fields = self.split(ref, site)
         if len(fields) != 2:
             raise Abort("expected clauses and body")
@@ -201,12 +201,12 @@ class Cells:
         value, scope = self.inspect(item, env, focused=True)
         return self.identity(value, scope)
 
-    def lambda_fields(self, ref, env):
+    def lambda_tree_fields(self, ref, env):
         if self.tag(ref, env) != b".lambda":
             raise Abort("callee is not a lambda")
         head, fields = self.split(ref, env)
         if len(fields) < 3:
-            raise Abort("lambda needs a header and at least one row")
+            raise Abort("lambda tree needs a header and at least one row")
         private, header, *rows = fields
         positions = []
         for group, site in self.elements(header, env):
@@ -218,7 +218,7 @@ class Cells:
 
         # Provisional private encoding. List length gives the supplied count.
         args = [arg for arg, _ in self.elements(private, env)]
-        if len(args) >= len(positions) or any(kind(a) not in (CLOSURE, CALLABLE) for a in args):
+        if len(args) >= len(positions) or any(kind(a) not in (CLOSURE, LAMBDA) for a in args):
             raise Abort("invalid lambda progress")
         return head, header, positions, args, rows
 
