@@ -1,15 +1,25 @@
 # Does rebuilding a fork preserve its behavior?
 
-Run `python3 -B test_reflection.py -v` here. Each file contains one VF term. Python loads the term, calls the returned functions when needed and checks the results. The two `test_gap_*` checks pin **differences** observed on [b6c7b90](https://github.com/UberDever/vetochka/tree/b6c7b90/artifacts/20261213-175805). A green run means the differences reproduced.
+Run `python3 -B test_reflection.py -v` here. Each file contains one VF term. Python loads the term, calls the returned functions when needed and checks the results.
 
-## Two counterexamples
+## Reconstruction
 
-Both use the same one-level copy, `\[~[h,t]] ~[h,t]`.
+Both [split](split.vf) and [installed](installed.vf) use
+`\[~[h,t]] ?[.fork] ~[h,t]`. The [original results](https://github.com/UberDever/vetochka/tree/06b8664485a8ec10f66206bd7423ea1441c75c17/artifacts/20261214-083124/reflection)
+differed after this one operation.
 
-1. [split.vf](split.vf) binds `p = .outer` and constructs `f = [.lambda, ~, [[p]], ~[[.*], p]]`. The program returns a selector. Passing `~` applies `f(.x)` and returns `.x`. Passing `.copy` applies the copied function to the same argument and aborts with `expected an identifier`. Crossing the copied tail's closure makes the [header reader](../../20261213-175805/cells.py#L178-L196) see a supplied slot. It reads `.outer` as the declaration.
-2. [installed.vf](installed.vf) takes a header from a lambda and a row from an invocation that bound its parameter to `.old`. The row body reads `.old` before and after the experiment. A new lambda built with that row returns `.new`. Substituting a one-level copy of just the row returns `.old`. In [apply](../../20261213-175805/cesk.py#L100-L115), a direct row gets the new declaration over its saved environment. A copied row body goes through the tail variable back into the old closure.
-
-The [December Lean model](https://github.com/UberDever/vetochka/blob/d18d3729abc59553bb4df172ae15be4f139b3700/artifacts/20261201-175000/RowClosures.lean#L260-L267) reconstructed a fork from its two raw children. Here VF triage also carries each child's environment. [The installed-row example](https://github.com/UberDever/vetochka/blob/d18d3729abc59553bb4df172ae15be4f139b3700/artifacts/20261201-175000/RowClosures.lean#L372-L374) kept `.old`. Whether an already bound occurrence in an imported row may be rebound is a live question for transformations that rebuild code.
+1. In `split`, both headers resolve `p` at its saved site. Both applications
+   abort because `.outer` is a fruit where the header requires an identifier.
+   An authored `\[p] p` gets its fresh parameter during lowering.
+2. In `installed`, the row already binds its parameter to `.old`. The two
+   calls with `.new` leave that occurrence alone. The program returns
+   `[.old, .old, .old, .old]`, consistent with the earlier
+   [installed-row example](https://github.com/UberDever/vetochka/blob/d18d3729abc59553bb4df172ae15be4f139b3700/artifacts/20261201-175000/RowClosures.lean#L372-L374).
+3. In [escaped](escaped.vf), `p = f(.first)` leaves the second parameter
+   `y` linked. The program copies the body identifier into a list before
+   calling `p(.left)` and `p(.right)`. Each call supplies its own body closure.
+   The test checks both answers and verifies that the saved occurrence
+   remains linked and aborts when focused.
 
 ## Controls and changed expectations
 

@@ -1,4 +1,4 @@
-"""Run every experiment, including the cases that intentionally reproduce gaps."""
+"""Run every experiment, including the reconstruction regressions."""
 from pathlib import Path
 import subprocess
 import sys
@@ -29,6 +29,4 @@ if __name__ == "__main__":
     for folder in sorted({p.parent for p in HERE.glob("*/test_*.py")}):
         tests.addTests(unittest.TestLoader().discover(str(folder)))
     result = unittest.TextTestRunner(verbosity=2).run(tests)
-    print("The test_gap_ checks pass when the documented discrepancies reproduce.",
-          file=sys.stderr)
     sys.exit(0 if result.wasSuccessful() else 1)

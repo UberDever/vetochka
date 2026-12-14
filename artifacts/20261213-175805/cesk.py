@@ -144,59 +144,89 @@ class Store(Cells):
             return value
         return self.put(Closure(value, env))
 
-    def inspect(self, value: Ref, env: Ref, *, follow=True, focused=False) -> tuple[Ref, Ref]:
-        """Cross closures. Follow bound names unless reading a declaration or raw field."""
+    def inspect(self, value: Ref, env: Ref, *, follow=True, focused=False,
+                splice=False) -> tuple[Ref, Ref]:
+        """Only a hole at the end of an alias chain can acquire a new link."""
+        later = []
         while True:
             cell = self[value]
             if isinstance(cell, Closure):
                 value, env = cell.value, cell.env
                 continue
-            if not follow or self.tag(value, env) != b".id":
+            if not follow:
+                return value, env
+            tag = self.tag(value, env)
+            if tag != b".id":
+                # A saved clause list receives its completed prefix. A row
+                # returning a pair can link its children to the parameters.
+                # A returned function retains its own lexical environment.
+                if later and isinstance(cell, Fork) and (splice or focused):
+                    for layer in reversed(later):
+                        first = self[layer].left
+                        op = self[self[first].left]
+                        if splice or (op == b".declare" and tag != b".lambda"):
+                            parent = self.close(value, env)
+                            env = self.put(Fork(self.record(b".extend", parent), layer))
                 return value, env
 
-            identity = self.identity(value, env)
-            target = self.lookup(env, identity)
+            # Triage can return the private field of an already linked ID.
+            identity, owner = self.identifier_fields(value, env)
+            target = self.lookup(owner, identity) if owner != env else HOLE
+            if target is LINKED:
+                # The reconstructed fields belong to the copier, but the
+                # identifier still belongs to the original declaration.
+                value = self.put(Fork(self.close(cell.left, env), self.close(cell.right, env)))
+                env = owner
+            elif target is HOLE:
+                target = self.lookup(env, identity, later)
+            while target is HOLE and later:
+                layer = later.pop()
+                target = self.lookup(layer, identity)
+                if target is LINKED:
+                    parent = self.close(value, env)
+                    env = self.put(Fork(self.record(b".extend", parent), layer))
             if target is LINKED and focused:
                 raise Abort(f"unbound identifier {self.issued[identity].decode()}")
             if target in (HOLE, LINKED):
                 return value, env
             value = target
 
-    def lookup(self, env: Ref, identity: Ref) -> Missing | Ref:
-        """Fold one identity over the ordered entries. The work list handles deep chains."""
-        entries = iter(self.items(env))
-        result = inherited = HOLE
+    def lookup(self, env: Ref, identity: Ref, later=None) -> Missing | Ref:
+        """Keep inherited links and values. Only local links accept local bindings.
+
+        If the target itself is a hole, inspect can retry the entries added
+        after its binding. The list tails in later exclude the binding's own
+        scope, so a call cannot capture its operand.
+        """
         parents = []
+        result = inherited = HOLE
         while True:
-            for entry in entries:
-                op, key, *args = self.items(entry)
-                tag = self[op]
-                if tag in (b".extend", b".shadow"):
-                    if tag == b".extend" and result not in (HOLE, LINKED):
-                        continue
-                    parents.append((entries, result))
-                    entries = iter(self.items(self[key].env))
-                    result = inherited = HOLE
-                    break
-                declared = self[key]
-                matches = key == identity
-                if isinstance(declared, Closure):
-                    # A different builder parameter can carry the same hole.
-                    supplied = self.identity(key, NIL)
-                    matches = supplied == identity
-                    if not matches and inherited not in (HOLE, LINKED):
-                        other, site = self.inspect(inherited, NIL)
-                        matches = (self.tag(other, site) == b".id" and
-                                   self.identity(other, site) == supplied)
-                if matches:
-                    result = LINKED if tag == b".declare" else args[0]
-            else:
+            if env == NIL:
                 if not parents:
                     return result
-                entries, previous = parents.pop()
+                env, previous, tag = parents.pop()
                 if result is HOLE:
                     result = previous
-                inherited = result
+                inherited = result if tag == b".extend" else HOLE
+                continue
+
+            entry = self[env]
+            env = entry.right
+            op, key, *args = self.items(entry.left)
+            tag = self[op]
+            if tag in (b".extend", b".shadow"):
+                if tag == b".extend" and result is not HOLE:
+                    continue
+                parents.append((env, result, tag))
+                env = self[key].env
+                result = inherited = HOLE
+            elif key == identity and inherited is HOLE:
+                if tag == b".declare":
+                    result = LINKED
+                else:
+                    result = args[0]
+                    if later is not None:
+                        later.extend(tail for tail, _, _ in parents if tail)
 
 
 # The original experiment also calls these as functions with the store first.

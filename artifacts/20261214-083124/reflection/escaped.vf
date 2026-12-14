@@ -1,0 +1,15 @@
+=[
+  head = \[~[h,t]] ?[.fork] h,
+  tail = \[~[h,t]] ?[.fork] t,
+  # Keep the copied ID inside a list so the PC never focuses it here.
+  save = \[~[tag,fields]] ?[.fork] [~[tag,fields]],
+  saveBody = \[~[patterns,body]] ?[.fork] save(body),
+
+  f = \[x,y] y,
+  p = f(.first),                       # y linked in the partial body
+  t1 = tail(p), t2 = tail(t1), rows = tail(t2),
+  row = head(rows),
+  saved = saveBody(row),               # [y] in the original closure
+  left = p(.left),                     # .left
+  right = p(.right)                    # .right
+] [left,right,saved]

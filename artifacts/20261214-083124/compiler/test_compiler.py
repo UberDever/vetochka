@@ -66,11 +66,11 @@ class Compiler(unittest.TestCase):
         _, arg = self.s.application(raw, site)
         self.assertEqual(display(self.s, arg, site), ".x")
 
-    def test_gap_spliced_suffix_loses_the_prefix(self):
+    def test_spliced_suffix_sees_the_prefix(self):
         f = self.load("splice.vf")
         self.assertEqual(display(self.s, self.enter(f)), "{42}")
-        with self.assertRaisesRegex(Abort, "callee is not a lambda"):
-            run(inject("f(.splice)", self.s, bindings={"f": f}))
+        result = run(inject("f(.splice)", self.s, bindings={"f": f}))
+        self.assertEqual(display(self.s, result), "{42}")
 
 
 if __name__ == "__main__":

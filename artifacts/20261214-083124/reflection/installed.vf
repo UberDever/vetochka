@@ -1,6 +1,6 @@
 =[
   head = \[~[h,t]] h, tail = \[~[h,t]] t,
-  copy = \[~[h,t]] ~[h,t],
+  copy = \[~[h,t]] ?[.fork] ~[h,t],
   make = \[a] ~[[.*],a],
   t1 = tail(make), t2 = tail(t1), header = head(t2),
   row = make(.old),

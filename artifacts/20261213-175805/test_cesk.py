@@ -43,7 +43,7 @@ class MachineTests(unittest.TestCase):
         other = close(s, NIL, s.seq(s.record(b".bind", x, seven)))
         extend, shadow = s.record(b".extend", other), s.record(b".shadow", other)
         for entries, expected in [
-            ([], HOLE), ([d], LINKED), ([d, extend], seven), ([extend, d], LINKED),
+            ([], HOLE), ([d], LINKED), ([d, extend], LINKED), ([extend, d], seven),
             ([b, extend], five), ([b, shadow], seven), ([shadow, b], five),
             ([s.record(b".bind", x, NIL)], NIL),
         ]:
@@ -133,11 +133,68 @@ class MachineTests(unittest.TestCase):
 
     def test_written_and_supplied_headers(self):
         inline = r"=[build = \[p] [.lambda, ~, [[p]], ~[[.*], p]], f = build(.bogus)] f(.ok)"
-        self.assertEqual(self.result(inline), ".ok")
         supplied = r"""=[build = \[p] =[h = [[p]]] [.lambda, ~, h, ~[[.*], p]],
                          f = build(.bogus)] f(.ok)"""
+        for expr in (inline, supplied):
+            with self.subTest(expr=expr), self.assertRaisesRegex(Abort, "expected an identifier"):
+                self.result(expr)
+
+    def test_inline_binder_declaration_resolves_its_value(self):
         with self.assertRaisesRegex(Abort, "expected an identifier"):
-            self.result(supplied)
+            self.result("=[p = .bogus] [.binder, [~[p, .ok]], p]")
+
+    def test_linked_row_cannot_receive_another_calls_argument(self):
+        # The second slot is declared but unsupplied in the original call.
+        expr = r"""=[
+            head = \[~[h,t]] h, tail = \[~[h,t]] t,
+            make = \[~[l,r]] ?[.leaf] ~[[.fork],r],
+            t1 = tail(make), t2 = tail(t1), header = head(t2),
+            row = make(~), f = [.lambda, ~, header, row]
+        ] f(~[.left,.right])"""
+        with self.assertRaisesRegex(Abort, "unbound identifier r"):
+            self.result(expr)
+
+    def test_rebuilt_open_row_can_still_link(self):
+        expr = r"""=[
+            copy = \[~[h,t]] ?[.fork] ~[h,t],
+            row = copy(~[[.*],x]),
+            f = [.lambda, ~, [[x]], row]
+        ] f(.new)"""
+        self.assertEqual(self.result(expr), ".new")
+
+    def test_rebuilt_row_links_holes_inside_a_pair(self):
+        expr = r"""=[
+            copy = \[~[h,t]] ?[.fork] ~[h,t],
+            row = copy(~[[.*],~[x,y]]),
+            f = [.lambda, ~, [[x]], row]
+        ] f(.new)"""
+        self.assertEqual(self.result(expr), "~[.new, y]")
+
+    def test_reassembled_linked_identifier_still_aborts_on_focus(self):
+        expr = r"""=[copy = \[~[h,t]] ?[.fork] ~[h,t]]
+                   (\[~[l,r]] ?[.leaf] copy(r))(~)"""
+        with self.assertRaisesRegex(Abort, "unbound identifier r"):
+            self.result(expr)
+
+    def test_two_splices_keep_the_entire_prefix(self):
+        expr = """=[end = [~[out, ~[a,b]]], rest = ~[~[b,.two],end]]
+                  [.binder, ~[~[a,.one],rest], out]"""
+        self.assertEqual(self.result(expr), "~[.one, .two]")
+
+    def test_splice_only_fills_holes_in_saved_clauses(self):
+        expr = """=[k = x, a = .old, saved = [~[r, ~[k,a]]],
+                    cs = ~[~[k,.new],saved]] [.binder, cs,r]"""
+        self.assertEqual(self.result(expr), "~[.new, .old]")
+
+    def test_returning_a_function_does_not_capture_the_callers_parameters(self):
+        expr = r"""=[
+            f = \[x] x,
+            head = \[~[h,t]] h, tail = \[~[h,t]] t,
+            t1 = tail(f), t2 = tail(t1), header = head(t2),
+            g = [.lambda, ~, header, ~[[.*],f]],
+            returned = g(.first)
+        ] returned(.second)"""
+        self.assertEqual(self.result(expr), ".second")
 
     def test_generated_parameter_and_its_occurrences(self):
         expr = r"""=[build = \[p] =[h = [[p]]] [.lambda, ~, h, ~[[.*], ~[p,x]]],
@@ -324,8 +381,10 @@ class MachineTests(unittest.TestCase):
         self.assertEqual(self.result(expr), ".early")
 
     def test_dynamic_binder_tag_survives_resume(self):
-        expr = "=[tag = .binder] [tag, [~[tag, .other], ~[x, .ok]], x]"
+        expr = "=[tag = .binder] [tag, [~[a, .ok], ~[x, a]], x]"
         self.assertEqual(self.result(expr), ".ok")
+        with self.assertRaisesRegex(Abort, "expected an identifier"):
+            self.result("=[tag = .binder] [tag, [~[tag, .other], ~[x, .ok]], x]")
 
     def test_dynamic_identifier_tag_and_spine(self):
         expr = r"""=[kind = .id, i = unique({x}), get = \[~[t,f]] f,

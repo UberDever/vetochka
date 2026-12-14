@@ -1,5 +1,5 @@
 =[
-  copy = \[~[h,t]] ~[h,t],
+  copy = \[~[h,t]] ?[.fork] ~[h,t],
   p = .outer,
   f = [.lambda, ~, [[p]], ~[[.*], p]],
   g = copy(f)

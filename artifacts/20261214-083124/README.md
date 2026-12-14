@@ -2,13 +2,10 @@
 
 **The same VF evaluator can run a language implementation, inspect and check
 a module, build executable functions and emit C that a separate client uses.**
-Three small programs also show where rebuilding syntax changes execution.
-That matters for any compiler pass that needs to leave untouched code alone.
-
-These are experiments against [the December CESK](../20261213-175805/) at
-[b6c7b90](https://github.com/UberDever/vetochka/commit/b6c7b90768e283d3dc5f6f13c48820d7cee33840).
-No evaluator changes, Python callbacks inside the language or new intrinsics
-were needed. [Survey](survey.md) maps the 2026 experiments to these ports.
+The [survey](survey.md) maps the 2026 experiments to these ports.
+The [original run](https://github.com/UberDever/vetochka/tree/06b8664485a8ec10f66206bd7423ea1441c75c17/artifacts/20261214-083124)
+exposed three reconstruction bugs in the [December CESK](../20261213-175805/).
+The same programs now check that both paths agree.
 
 ## Try the whole path
 
@@ -56,19 +53,17 @@ ownership checking and performance claims remain outside this evidence.
 
 ## Three discrepancies to keep visible
 
-The 48 checks include three named `test_gap_*` cases. They pass **when the
-difference reproduces**. Each compares two paths on the same machine.
+The compiler rule from (14.12.26, 10) applies to each occurrence in its saved closure.
 
-| Change to the program | Original | After the change |
+> Decomposing and reconstructing a tree must preserve the state of every identifier occurrence within it.
+
+| Transformation | Before the fix, direct / rebuilt | Now, both paths |
 |---|---|---|
-| [Copy a lambda's outer fork](reflection/split.vf) with `\[~[h,t]] ~[h,t]` | `.x` | `expected an identifier` |
-| [Copy just a supplied row](reflection/installed.vf) that already captures its parameter | `.new` | `.old` |
-| [Splice an earlier clause list](compiler/splice.vf) into a generated binder | `{42}` | `callee is not a lambda` |
+| [Copy a lambda's outer fork](reflection/split.vf) with `\[~[h,t]] ?[.fork] ~[h,t]` | `.x` / abort | Abort with `expected an identifier` because `p` already denotes `.outer` |
+| [Copy a supplied row](reflection/installed.vf) | `.new` / `.old` | `.old` because the row captured a bound occurrence |
+| [Splice a saved clause list](compiler/splice.vf) | `{42}` / callee error | `{42}` because the prefix binds the hole in the suffix |
 
-The first two changes preserve the visible tree but alter which closure
-gets installed. The third loses access to a completed prefix binding.
-This is why the compiler emits local ANF bindings per call. The open
-question is which transformations should preserve behavior when a
-subtree already carries an environment. The [reflection notes](reflection/)
-and [compiler notes](compiler/) trace the differences. No precedence change
-is assumed here.
+[An additional check](reflection/escaped.vf) copies a linked identifier from
+a partial application and saves it in a list. Calling the partial twice yields
+`.left` and `.right`. The external copy stays linked to the original declaration.
+Focusing it still aborts with `unbound identifier y`.

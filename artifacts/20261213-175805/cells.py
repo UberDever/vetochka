@@ -63,7 +63,7 @@ class Cells:
             yield pair.left
             ref = pair.right
 
-    def structure(self, ref, env):
+    def structure(self, ref, env, *, splice=False):
         """Read a structural position without walking its children as expressions."""
         ref, env = self.inspect(ref, env, follow=False)
         pair = self[ref]
@@ -72,7 +72,7 @@ class Cells:
         if isinstance(pair, Fork):
             tail = self[pair.right]
             if isinstance(tail, Closure) or (isinstance(tail, Fork) and tail.right != NIL):
-                return self.inspect(ref, env)
+                return self.inspect(ref, env, splice=splice)
         return ref, env
 
     def tag(self, ref, env=NIL):
@@ -113,18 +113,18 @@ class Cells:
         head, fields = self.split(ref, site)
         if len(fields) != 2:
             raise Abort("expected clauses and body")
-        # A new binding may shadow the name used for the binder's own tag.
+        # Retain a computed tag at its original site on resumption.
         if not isinstance(self[head[0]], bytes):
             head[0] = self.close(head[0], site)
         clauses, body = fields
-        cursor, env = self.structure(clauses, site)
+        cursor, env = self.structure(clauses, site, splice=True)
         if cursor == NIL:
             return head, None, NIL, body
 
         spine = self[cursor]
         if not isinstance(spine, Fork):
             raise Abort("invalid binder list")
-        clause, scope = self.structure(spine.left, env)
+        clause, scope = self.structure(spine.left, env, splice=True)
         pair = self[clause]
         if not isinstance(pair, Fork):
             raise Abort("invalid binder clause")
@@ -137,18 +137,15 @@ class Cells:
             pair = Fork(self.close(pair.left, scope), self.close(pair.right, scope))
         return head, pair, tail, body
 
-    def elements(self, ref, env, *, capture=False):
-        supplied = False
+    def elements(self, ref, env):
         while True:
             tree, env = self.structure(ref, env)
-            supplied = supplied or tree != ref
             if tree == NIL:
                 return
             pair = self[tree]
             if not isinstance(pair, Fork):
                 raise Abort("expected a list")
-            item = self.close(pair.left, env) if capture and supplied else pair.left
-            yield item, env
+            yield pair.left, env
             ref = pair.right
 
     def issue(self, spelling):
@@ -163,25 +160,26 @@ class Cells:
         return self.record(b".id", self.put(spelling), private)
 
     def identity(self, value, env):
-        """Read the fields at their saved sites, without following the ID itself."""
+        return self.identifier_fields(value, env)[0]
+
+    def identifier_fields(self, value, env):
+        """Keep the private field's site when triage reassembles an identifier."""
         value, env = self.inspect(value, env, follow=False)
         if self.tag(value, env) != b".id":
             raise Abort("expected an identifier")
         fields = self.fields(value, env)
         if len(fields) != 2:
             raise Abort("invalid identifier")
-        spelling, private = (self.inspect(field, env)[0] for field in fields)
+        (spelling, _), (private, owner) = (self.inspect(field, env) for field in fields)
         if private not in self.issued or self.issued[private] != self[spelling]:
             raise Abort("invalid identifier spelling or private field")
-        return private
+        return private, owner
 
     def declaration(self, item, env):
-        # A supplied slot may be reached through several builder parameters.
-        if not isinstance(self[item], Closure):
-            return self.identity(item, env)
+        # Authored parameters already have fresh identities from lowering.
+        # Resolve every slot at its own site, including inline tree fields.
         value, scope = self.inspect(item, env, focused=True)
-        self.identity(value, scope)
-        return self.close(value, scope)
+        return self.identity(value, scope)
 
     def lambda_fields(self, ref, env):
         if self.tag(ref, env) != b".lambda":
@@ -191,9 +189,9 @@ class Cells:
             raise Abort("lambda needs a header and at least one row")
         private, header, *rows = fields
         positions = []
-        for group, site in self.elements(header, env, capture=True):
+        for group, site in self.elements(header, env):
             names = [self.declaration(item, ctx)
-                     for item, ctx in self.elements(group, site, capture=True)]
+                     for item, ctx in self.elements(group, site)]
             if len(names) not in (1, 2):
                 raise Abort("expected one or two names per position")
             positions.append(names)

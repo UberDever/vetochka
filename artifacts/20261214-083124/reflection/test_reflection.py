@@ -1,4 +1,4 @@
-"""Run VF programs on the unmodified CESK. The last two tests pin observed gaps."""
+"""Check reflection, reconstruction and recursion on the CESK."""
 from pathlib import Path
 import sys
 import unittest
@@ -6,7 +6,7 @@ import unittest
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "20261213-175805"))
 
-from cesk import Abort, HOLE, NIL, run
+from cesk import Abort, HOLE, LINKED, NIL, State, run
 from vf import display, inject
 
 
@@ -50,6 +50,17 @@ class Reflection(unittest.TestCase):
             self.assertIs(store.lookup(env, identity), HOLE)
             self.assertEqual(display(store, actual), expected)
 
+    def test_external_copy_stays_linked_across_two_calls(self):
+        store, result = evaluate("escaped.vf")
+        left, right, saved = self.proper(store, result, 3)
+        self.assertEqual([display(store, v) for v in (left, right)], [".left", ".right"])
+        copied, = self.proper(store, saved, 1)
+        ref, env = store.inspect(copied, NIL)
+        key = store.identity(ref, env)
+        with self.assertRaisesRegex(Abort, "unbound identifier y"):
+            run(State(copied, NIL, store))
+        self.assertIs(store.lookup(env, key), LINKED)
+
     def test_focusing_unset_name_aborts_before_reentry(self):
         with self.assertRaisesRegex(Abort, "unbound identifier l"):
             evaluate("linked.vf")
@@ -86,18 +97,16 @@ class Reflection(unittest.TestCase):
             digits = self.proper(store, numeral, count)
             self.assertEqual([display(store, digit) for digit in digits], [".s"] * count)
 
-    # Characterization tests. Change these if the two paths become equivalent.
-    def test_gap_split_changes_a_written_slot(self):
+    def test_rebuilt_lambda_rejects_the_same_non_identifier(self):
         store, choose = evaluate("split.vf")
-        self.assertEqual(display(store, run(call(store, choose, "~"))), ".x")
-        with self.assertRaisesRegex(Abort, "expected an identifier"):
-            run(call(store, choose, ".copy"))
+        for mode in ("~", ".copy"):
+            with self.subTest(mode=mode), self.assertRaisesRegex(Abort, "expected an identifier"):
+                run(call(store, choose, mode))
 
-    def test_gap_split_changes_an_installed_row(self):
+    def test_rebuilt_row_keeps_the_original_binding(self):
         store, result = evaluate("installed.vf")
         items = self.proper(store, result, 4)
-        self.assertEqual([display(store, item) for item in items],
-                         [".old", ".new", ".old", ".old"])
+        self.assertEqual([display(store, item) for item in items], [".old"] * 4)
 
 
 if __name__ == "__main__":

@@ -51,19 +51,19 @@ The rules assume well-shaped forms with identifier keys and fixed arities.
 The source is trusted VF. There is no general type checker. The stack is an
 ordinary VF list. Compiled closures still run on the CESK.
 
-## Why the target changed
+## Splicing a saved suffix
 
 November collected a flat list of generated clauses. [Splice](splice.vf)
-isolates a problem with that strategy. Both forms bind an identity function
+exercises the original construction. Both forms bind an identity function
 to `f`, call it with `{42}` into `t`, and return `t`. Change only the list construction.
 
 ```vf
 [~[f,identity], ~[t,[.$,f,{42}]]]       # returns {42}
-~[~[f,identity], suffix]                  # aborts on the callee
+~[~[f,identity], suffix]                  # returns {42}
 ```
 
 Here `suffix` was built earlier as `[~[t,[.$,f,{42}]]]`. The saved suffix
-keeps its construction scope. Following the reference to it loses the new
-prefix, so the callee sees the original hole. The target emits a local
-binder for each call and passes lexical values explicitly. The failing
-construction stays in the suite to distinguish the two paths.
+keeps its construction scope. The completed prefix supplies the hole for
+`f` when the evaluator enters the suffix. Earlier versions lost that binding
+and aborted on the callee. The compiler still emits a local binder per call.
+The regression checks that flat clause splicing works independently.
