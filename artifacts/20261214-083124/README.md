@@ -53,17 +53,23 @@ ownership checking and performance claims remain outside this evidence.
 
 ## Three discrepancies to keep visible
 
-The compiler rule from (14.12.26, 10) applies to each occurrence in its saved closure.
+The compiler rule in (14.12.26, 13) distinguishes identity from linkage.
 
-> Decomposing and reconstructing a tree must preserve the state of every identifier occurrence within it.
+> Decomposing and reconstructing a tree must preserve identifier identities, captured bindings and observable behavior. Linkage is established by construction.
 
 | Transformation | Before the fix, direct / rebuilt | Now, both paths |
 |---|---|---|
-| [Copy a lambda's outer fork](reflection/split.vf) with `\[~[h,t]] ?[.fork] ~[h,t]` | `.x` / abort | Abort with `expected an identifier` because `p` already denotes `.outer` |
+| [Copy a lambda's outer fork](reflection/split.vf) with `\[~[h,t]] ?[.fork] ~[h,t]` | `.x` / abort | Abort during construction because `p` already denotes `.outer` |
 | [Copy a supplied row](reflection/installed.vf) | `.new` / `.old` | `.old` because the row captured a bound occurrence |
 | [Splice a saved clause list](compiler/splice.vf) | `{42}` / callee error | `{42}` because the prefix binds the hole in the suffix |
 
 [An additional check](reflection/escaped.vf) copies a linked identifier from
 a partial application and saves it in a list. Calling the partial twice yields
-`.left` and `.right`. The external copy stays linked to the original declaration.
-Focusing it still aborts with `unbound identifier y`.
+`.left` and `.right`. The external copy is a hole with the same private
+identity. Focusing the original unsupplied occurrence inside its declaring
+scope still aborts.
+
+[Rebuilding a partial body](reflection/relink.vf) exercises all three states.
+After binding `x` to `.a`, the extracted body is `~[.a,~[y,z]]`. A new lambda
+with the same header supplies `.new` to `y`. The original partial independently
+accepts `.old`. Both retain `.a` and leave `z` free.

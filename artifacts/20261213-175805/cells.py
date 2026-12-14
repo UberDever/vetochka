@@ -1,6 +1,6 @@
 """Immutable v0 cells and readers for the experiment's tree layouts.
 
-Store supplies inspect and close for fields that cross closure boundaries.
+Store supplies inspect, close and extract for crossing closure boundaries.
 """
 from dataclasses import dataclass
 from uuid import uuid4
@@ -8,6 +8,10 @@ from uuid import uuid4
 Ref = int
 NIL = 0
 APPLICATIONS = (b".$", b"$")  # both spellings in the working draft
+
+
+class ClosureRef(int):
+    """Distinguish a saved closure from an opaque body without opening it."""
 
 
 class Abort(Exception):
@@ -42,7 +46,8 @@ class Cells:
         if cell is None:
             return NIL
         if cell not in self.refs:
-            self.refs[cell] = len(self.cells)
+            index = len(self.cells)
+            self.refs[cell] = ClosureRef(index) if isinstance(cell, Closure) else index
             self.cells.append(cell)
         return self.refs[cell]
 
@@ -88,8 +93,10 @@ class Cells:
         record = [pair.left]
         for field, site in self.elements(pair.right, env):
             record.append(field if site == env else self.close(field, site))
+        # A marker candidate can be a case row. Read its head without
+        # probing its right child, which is an unevaluated body.
         for i in range(3, len(record), 2):
-            marker, _ = self.structure(record[i], env)
+            marker, _ = self.inspect(record[i], env)
             if self[marker] == b".term":
                 return record[:i + 1], record[i + 1:]
         return record[:1], record[1:]
@@ -160,20 +167,16 @@ class Cells:
         return self.record(b".id", self.put(spelling), private)
 
     def identity(self, value, env):
-        return self.identifier_fields(value, env)[0]
-
-    def identifier_fields(self, value, env):
-        """Keep the private field's site when triage reassembles an identifier."""
         value, env = self.inspect(value, env, follow=False)
         if self.tag(value, env) != b".id":
             raise Abort("expected an identifier")
         fields = self.fields(value, env)
         if len(fields) != 2:
             raise Abort("invalid identifier")
-        (spelling, _), (private, owner) = (self.inspect(field, env) for field in fields)
+        spelling, private = (self.inspect(field, env)[0] for field in fields)
         if private not in self.issued or self.issued[private] != self[spelling]:
             raise Abort("invalid identifier spelling or private field")
-        return private, owner
+        return private
 
     def declaration(self, item, env):
         # Authored parameters already have fresh identities from lowering.
@@ -227,4 +230,4 @@ class Cells:
         if isinstance(self[ref], bytes):
             return b".fruit", (arg,)
         pair = self[ref]
-        return b".fork", (self.close(pair.left, env), self.close(pair.right, env))
+        return b".fork", (self.extract(pair.left, env), self.extract(pair.right, env))

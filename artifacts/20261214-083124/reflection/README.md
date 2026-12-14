@@ -8,8 +8,10 @@ Both [split](split.vf) and [installed](installed.vf) use
 `\[~[h,t]] ?[.fork] ~[h,t]`. The [original results](https://github.com/UberDever/vetochka/tree/06b8664485a8ec10f66206bd7423ea1441c75c17/artifacts/20261214-083124/reflection)
 differed after this one operation.
 
-1. In `split`, both headers resolve `p` at its saved site. Both applications
+1. In `split`, both headers resolve `p` at its saved site. Both constructions
    abort because `.outer` is a fruit where the header requires an identifier.
+   The second branch passes the raw tree as an operand so it can be copied
+   before the program counter reaches the reconstructed lambda.
    An authored `\[p] p` gets its fresh parameter during lowering.
 2. In `installed`, the row already binds its parameter to `.old`. The two
    calls with `.new` leave that occurrence alone. The program returns
@@ -19,7 +21,10 @@ differed after this one operation.
    `y` linked. The program copies the body identifier into a list before
    calling `p(.left)` and `p(.right)`. Each call supplies its own body closure.
    The test checks both answers and verifies that the saved occurrence
-   remains linked and aborts when focused.
+   is a hole when focused outside the original closure.
+4. [relink](relink.vf) extracts a whole body with one bound occurrence,
+   one link and one free occurrence. The new header can link `y` again.
+   The bound value of `x` wins and the unrelated hole `z` stays free.
 
 ## Controls and changed expectations
 

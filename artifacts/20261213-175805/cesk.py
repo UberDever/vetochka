@@ -9,7 +9,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import NamedTuple
 
-from cells import APPLICATIONS, NIL, Abort, Cells, Closure, Fork, Ref
+from cells import APPLICATIONS, NIL, Abort, Cells, Closure, ClosureRef, Fork, Ref
 
 
 class State(NamedTuple):
@@ -44,7 +44,15 @@ def step(state: State) -> tuple[Ref, State | Ref]:
         return NIL, State(clause.right, e, s, (s.close(c, e), *k))
 
     value, site = s.inspect(c, e, focused=True)
-    return NIL, resume(s.close(value, site), s, k)
+    if tag == b".id":
+        tag = s.tag(value, site)
+    if tag == b".lambda":
+        result = s.construct(value, site)
+    elif isinstance(s[value], Fork):
+        result = s.extract(value, site)
+    else:
+        result = s.close(value, site)
+    return NIL, resume(result, s, k)
 
 
 def resume(value: Ref, s: Store, k: tuple[Ref, ...]) -> State | Ref:
@@ -84,12 +92,6 @@ def apply(s: Store, function: Ref, operand: Ref, k: tuple[Ref, ...]) -> State | 
         return resume(s.close(s.issue(s[spelling]), NIL), s, k)
 
     head, header, positions, args, rows = s.lambda_fields(raw, definition)
-    if not args:
-        declarations = [
-            s.record(b".declare", key)
-            for group in positions for key in group
-        ]
-
     keys = positions[len(args)]
     targets = (operand,) if len(keys) == 1 else s.shape(operand)[1]
     bindings = [
@@ -100,18 +102,11 @@ def apply(s: Store, function: Ref, operand: Ref, k: tuple[Ref, ...]) -> State | 
     cases = []
     for row in rows:
         patterns, pair, site = s.row(row, definition, positions)
-        if args:
-            saved = s[pair.right]
-            if not isinstance(saved, Closure):
-                raise Abort("missing partial body")
-            body, prefix = saved.value, s.items(saved.env)
-        else:
-            body = pair.right
-            # A supplied row closes over the site that built it.
-            parent = function if site == definition else s.close(body, site)
-            prefix = (s.record(b".extend", parent), *declarations)
-        env = s.seq(*prefix, *bindings)
-        updated = s.put(Closure(body, env))
+        saved = s[pair.right]
+        if not isinstance(saved, Closure):
+            raise Abort("missing case closure")
+        env = s.seq(*s.items(saved.env), *bindings)
+        updated = s.put(Closure(saved.value, env))
         cases.append((patterns, s.close(pair.left, site), updated))
 
     args.append(operand)
@@ -139,8 +134,54 @@ def run(state, trace=None, limit=10000):
 
 
 class Store(Cells):
-    def close(self, value: Ref, env: Ref) -> Ref:
-        if isinstance(self[value], Closure):
+    def __init__(self):
+        super().__init__()
+        self.constructed = {}
+
+    def construct(self, raw: Ref, definition: Ref) -> ClosureRef:
+        """Link every case when control first reaches this lambda."""
+        key = (raw, definition)
+        if key in self.constructed:
+            return self.constructed[key]
+        head, header, positions, args, rows = self.lambda_fields(raw, definition)
+        if args:
+            # Partial applications already carry their own case closures.
+            return self.close(raw, definition)
+        declarations = [self.record(b".declare", key)
+                        for group in positions for key in group]
+        arms = []
+        for row in rows:
+            _, pair, site = self.row(row, definition, positions)
+            # A row taken from a previously constructed function may already
+            # wrap its body. Keep its bindings and link under the new header.
+            body = pair.right
+            if isinstance(body, ClosureRef) or site != definition:
+                parent = self.extract(body, site)
+                body = self[parent].value
+            else:
+                parent = self.close(raw, definition)
+            env = self.seq(self.record(b".extend", parent), *declarations)
+            saved = self.put(Closure(body, env))
+            arms.append(self.put(Fork(self.close(pair.left, site), saved)))
+        tree = self.seq(*head, NIL, header, *arms)
+        result = self.close(tree, definition)
+        self.constructed[key] = self.constructed[tree, definition] = result
+        return result
+
+    def extract(self, value: Ref, env: Ref) -> ClosureRef:
+        """A lazy view of a subtree. Ignore unfilled links at lookup time."""
+        original = self.close(value, env)
+        cell = self[original]
+        if cell.env == NIL:
+            return original
+        first = self[cell.env].left
+        if self[self[first].left] == b".extract":
+            return original
+        view = self.seq(self.record(b".extract", original))
+        return self.close(cell.value, view)
+
+    def close(self, value: Ref, env: Ref) -> ClosureRef:
+        if isinstance(value, ClosureRef):
             return value
         return self.put(Closure(value, env))
 
@@ -169,16 +210,8 @@ class Store(Cells):
                             env = self.put(Fork(self.record(b".extend", parent), layer))
                 return value, env
 
-            # Triage can return the private field of an already linked ID.
-            identity, owner = self.identifier_fields(value, env)
-            target = self.lookup(owner, identity) if owner != env else HOLE
-            if target is LINKED:
-                # The reconstructed fields belong to the copier, but the
-                # identifier still belongs to the original declaration.
-                value = self.put(Fork(self.close(cell.left, env), self.close(cell.right, env)))
-                env = owner
-            elif target is HOLE:
-                target = self.lookup(env, identity, later)
+            identity = self.identity(value, env)
+            target = self.lookup(env, identity, later)
             while target is HOLE and later:
                 layer = later.pop()
                 target = self.lookup(layer, identity)
@@ -205,16 +238,21 @@ class Store(Cells):
                 if not parents:
                     return result
                 env, previous, tag = parents.pop()
+                if tag == b".extract":
+                    if result is LINKED:
+                        result = HOLE
+                    elif result is not HOLE and isinstance(result, ClosureRef):
+                        result = self.extract(result, NIL)
                 if result is HOLE:
                     result = previous
-                inherited = result if tag == b".extend" else HOLE
+                inherited = HOLE if tag == b".shadow" else result
                 continue
 
             entry = self[env]
             env = entry.right
             op, key, *args = self.items(entry.left)
             tag = self[op]
-            if tag in (b".extend", b".shadow"):
+            if tag in (b".extend", b".shadow", b".extract"):
                 if tag == b".extend" and result is not HOLE:
                     continue
                 parents.append((env, result, tag))
@@ -226,7 +264,19 @@ class Store(Cells):
                 else:
                     result = args[0]
                     if later is not None:
-                        later.extend(tail for tail, _, _ in parents if tail)
+                        extracted = False
+                        for tail, _, relation in parents:
+                            if relation == b".extract":
+                                extracted = True
+                            # Case layers start with declarations. Across
+                            # extraction only their binding suffix survives.
+                            while tail and extracted:
+                                first = self[tail].left
+                                if self[self[first].left] != b".declare":
+                                    break
+                                tail = self[tail].right
+                            if tail:
+                                later.append(tail)
 
 
 # The original experiment also calls these as functions with the store first.

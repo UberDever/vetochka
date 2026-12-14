@@ -93,6 +93,44 @@ class MachineTests(unittest.TestCase):
         with self.assertRaises(Abort):
             run(inject("code(.x)", s, bindings=imports))
 
+    def test_construct_before_call_without_visiting_bodies(self):
+        state = inject(r"""\[x,~[l,r]]
+                            ?[.*,.leaf] undeclared
+                            ?[.*,.fork] [.id, {malformed}]""")
+        s = state.s
+        _, header, *arms = s.fields(state.c)
+        keys = [s.identity(v, NIL) for group in s.items(header) for v in s.items(group)]
+        count = len(s.issued)
+        original = [s[arm].right for arm in arms]
+
+        # Even reading the root of either body during construction is a bug.
+        class Guard(list):
+            def __getitem__(self, ref):
+                if ref in original:
+                    raise AssertionError("read an unselected body")
+                return super().__getitem__(ref)
+
+        s.cells = Guard(s.cells)
+        fn = run(state)
+        s.cells = list(s.cells)
+        _, _, *rows = s.fields(s[fn].value)
+        for row, body in zip(rows, original, strict=True):
+            saved = s[s[row].right]
+            self.assertIsInstance(saved, Closure)
+            self.assertEqual(saved.value, body)
+            for key in keys:
+                self.assertIs(s.lookup(saved.env, key), LINKED)
+        self.assertEqual(len(s.issued), count)
+        self.assertEqual(self.result(r"=[f = \[x] missing] f(.arg)"), "missing")
+
+    def test_only_entered_lambdas_validate_the_header(self):
+        bad = "[.lambda, ~, [[.bad]], ~[[.*], .ok]]"
+        with self.assertRaisesRegex(Abort, "expected an identifier"):
+            self.result(f"=[f = {bad}] .unused")
+        self.assertEqual(self.result(r"(\[x] .unused)(" + bad + ")"), ".unused")
+        self.assertEqual(self.result(r"(\[~[h,t]] ?[.fork] h)(" + bad + ")"), ".lambda")
+        self.assertEqual(self.result(r"=[f = \[x] " + bad + "] .unused"), ".unused")
+
     def test_partial_reuse_and_all_rows(self):
         source = r"""(\[x, ~[l,r]]
             ?[.*, .fork] ~[x,r]
@@ -115,18 +153,25 @@ class MachineTests(unittest.TestCase):
             call = inject(f"p({operand})", s, bindings={"p": partial})
             self.assertEqual(display(s, run(call)), expected)
 
-    def test_inspecting_partial_body_installs_its_environment(self):
+    def test_extracting_partial_body_exposes_a_hole(self):
         state = inject(r"=[y = .outer] (\[x,y] y)(.a)")
         s = state.s
         value = run(state)
+        _, _, row = s.fields(s[value].value)
+        live = s[s[row].right]
+        key = s.identity(live.value, live.env)
+        self.assertIs(s.lookup(live.env, key), LINKED)
         # Walk the partial lambda list down to its case pair using projection.
         for _ in range(3):
             _, (_, value) = shape(s, value)
         _, (arm, _) = shape(s, value)
         _, (_, body) = shape(s, arm)
         self.assertEqual(shape(s, body)[0], b".fork")
-        with self.assertRaisesRegex(Abort, "unbound identifier y"):
-            run(State(body, NIL, s))
+        ref, env = inspect(s, body, NIL)
+        self.assertEqual(s.identity(ref, env), key)
+        self.assertIs(s.lookup(env, key), HOLE)
+        self.assertEqual(display(s, run(State(body, NIL, s))), "y")
+        self.assertIs(s.lookup(live.env, key), LINKED)
 
     def test_first_matching_row(self):
         self.assertEqual(self.result(r"(\[x] ?[.*] .first ?[.leaf] .second)(~)"), ".first")
@@ -143,7 +188,7 @@ class MachineTests(unittest.TestCase):
         with self.assertRaisesRegex(Abort, "expected an identifier"):
             self.result("=[p = .bogus] [.binder, [~[p, .ok]], p]")
 
-    def test_linked_row_cannot_receive_another_calls_argument(self):
+    def test_returned_row_relinks_at_construction(self):
         # The second slot is declared but unsupplied in the original call.
         expr = r"""=[
             head = \[~[h,t]] h, tail = \[~[h,t]] t,
@@ -151,8 +196,17 @@ class MachineTests(unittest.TestCase):
             t1 = tail(make), t2 = tail(t1), header = head(t2),
             row = make(~), f = [.lambda, ~, header, row]
         ] f(~[.left,.right])"""
-        with self.assertRaisesRegex(Abort, "unbound identifier r"):
-            self.result(expr)
+        self.assertEqual(self.result(expr), ".right")
+
+    def test_whole_subtree_keeps_values_relinks_holes_and_preserves_free_ids(self):
+        expr = r"""=[
+            head = \[~[h,t]] ?[.fork] h, tail = \[~[h,t]] ?[.fork] t,
+            make = \[~[l,r]] ?[.fruit] ~[[.fork],~[l,~[r,z]]],
+            t1 = tail(make), t2 = tail(t1), header = head(t2),
+            row = make(.old), f = [.lambda, ~, header, row],
+            first = f(~[.ignored,.one]), second = f(~[.ignored,.two])
+        ] ~[first,second]"""
+        self.assertEqual(self.result(expr), "~[~[.old, ~[.one, z]], ~[.old, ~[.two, z]]]")
 
     def test_rebuilt_open_row_can_still_link(self):
         expr = r"""=[
@@ -170,11 +224,10 @@ class MachineTests(unittest.TestCase):
         ] f(.new)"""
         self.assertEqual(self.result(expr), "~[.new, y]")
 
-    def test_reassembled_linked_identifier_still_aborts_on_focus(self):
+    def test_reassembled_identifier_is_a_hole(self):
         expr = r"""=[copy = \[~[h,t]] ?[.fork] ~[h,t]]
                    (\[~[l,r]] ?[.leaf] copy(r))(~)"""
-        with self.assertRaisesRegex(Abort, "unbound identifier r"):
-            self.result(expr)
+        self.assertEqual(self.result(expr), "r")
 
     def test_two_splices_keep_the_entire_prefix(self):
         expr = """=[end = [~[out, ~[a,b]]], rest = ~[~[b,.two],end]]
@@ -325,7 +378,7 @@ class MachineTests(unittest.TestCase):
         callee, _ = s.application(state.c)
         _, header, _ = s.fields(callee)
         _, original = s.items(next(s.items(header)))
-        # Inspect the copy as a child. Focusing r itself must still abort.
+        # Projecting r keeps its private identity even outside the declaration.
         _, (copy, _) = shape(s, run(state))
         self.assertEqual(s.identity(copy, NIL), s.identity(original, NIL))
 

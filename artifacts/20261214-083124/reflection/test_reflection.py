@@ -6,7 +6,7 @@ import unittest
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "20261213-175805"))
 
-from cesk import Abort, HOLE, LINKED, NIL, State, run
+from cesk import Abort, HOLE, NIL, State, run
 from vf import display, inject
 
 
@@ -50,16 +50,26 @@ class Reflection(unittest.TestCase):
             self.assertIs(store.lookup(env, identity), HOLE)
             self.assertEqual(display(store, actual), expected)
 
-    def test_external_copy_stays_linked_across_two_calls(self):
+    def test_partial_body_relinks_independently_of_original(self):
+        store, result = evaluate("relink.vf")
+        body, rebuilt, original = self.proper(store, result, 3)
+        self.assertEqual(display(store, body), "~[.a, ~[y, z]]")
+        self.assertEqual(display(store, rebuilt), "~[.a, ~[.new, z]]")
+        self.assertEqual(display(store, original), "~[.a, ~[.old, z]]")
+        _, rest = self.pair(store, body)
+        for occurrence in self.pair(store, rest):
+            value, scope = store.inspect(occurrence, NIL)
+            self.assertIs(store.lookup(scope, store.identity(value, scope)), HOLE)
+
+    def test_external_copy_is_a_hole_across_two_calls(self):
         store, result = evaluate("escaped.vf")
         left, right, saved = self.proper(store, result, 3)
         self.assertEqual([display(store, v) for v in (left, right)], [".left", ".right"])
         copied, = self.proper(store, saved, 1)
         ref, env = store.inspect(copied, NIL)
         key = store.identity(ref, env)
-        with self.assertRaisesRegex(Abort, "unbound identifier y"):
-            run(State(copied, NIL, store))
-        self.assertIs(store.lookup(env, key), LINKED)
+        self.assertEqual(display(store, run(State(copied, NIL, store))), "y")
+        self.assertIs(store.lookup(env, key), HOLE)
 
     def test_focusing_unset_name_aborts_before_reentry(self):
         with self.assertRaisesRegex(Abort, "unbound identifier l"):
