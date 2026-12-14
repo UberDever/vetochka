@@ -143,8 +143,10 @@ class Store(Cells):
     def evaluate_lambda_tree(self, raw: Ref, definition: Ref) -> Ref:
         """Evaluate a lambda tree. Only a tagged Lambda can skip this step."""
         head, header, positions, args, rows = self.lambda_tree_fields(raw, definition)
-        declarations = [self.record(b".declare", key)
-                        for group in positions for key in group]
+        identities = [key for group in positions for key in group]
+        if len(set(identities)) != len(identities):
+            raise Abort("duplicate declaration identity in lambda header")
+        declarations = [self.record(b".declare", key) for key in identities]
         # Check a copied partial against its actual case environments.
         # Its private argument list alone cannot certify a lambda.
         for keys, arg in zip(positions, args):

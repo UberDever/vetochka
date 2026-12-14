@@ -148,6 +148,21 @@ class MachineTests(unittest.TestCase):
         self.assertEqual(self.result(r"(\[~[h,t]] ?[.fork] h)(" + bad + ")"), ".lambda")
         self.assertEqual(self.result(r"=[f = \[x] " + bad + "] .unused"), ".unused")
 
+    def test_duplicate_declaration_identity_aborts_at_lambda_tree_evaluation(self):
+        for header, patterns in (("[[i],[j]]", "[.*,.*]"), ("[[i,j]]", "[.fork]")):
+            with self.subTest(header=header):
+                prefix = "=[i = unique({x}), j = i] "
+                tree = f"[.lambda, ~, {header}, ~[{patterns},i]]"
+                with self.assertRaisesRegex(Abort, "duplicate declaration identity"):
+                    self.result(prefix + tree)
+                self.assertEqual(self.result(prefix + r"(\[v] .ok)(" + tree + ")"), ".ok")
+
+    def test_independent_declarations_can_share_spelling(self):
+        source = """=[i = unique({x}), j = unique({x}),
+                      f = [.lambda, ~, [[i],[j]], ~[[.*,.*],~[i,j]]],
+                      p = f(.a)] p(.b)"""
+        self.assertEqual(self.result(source), "~[.a, .b]")
+
     def test_partial_reuse_and_all_rows(self):
         source = r"""(\[x, ~[l,r]]
             ?[.*, .fork] ~[x,r]
