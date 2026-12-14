@@ -10,8 +10,15 @@ NIL = 0
 APPLICATIONS = (b".$", b"$")  # both spellings in the working draft
 
 
-class ClosureRef(int):
-    """Distinguish a saved closure from an opaque body without opening it."""
+# Low bits of a machine reference (19.11.26, 4). The Python heap uses
+# unbounded slot indices. Only the packed representation needs indirection.
+KIND_BITS = 3
+KIND_MASK = 0b111
+LEAF, FORK, FRUIT, INDIRECT, INLINE_FRUIT, KNOWN_FRUIT, CLOSURE, CALLABLE = range(8)
+
+
+def kind(ref: Ref) -> int:
+    return ref & KIND_MASK
 
 
 class Abort(Exception):
@@ -32,7 +39,10 @@ class Closure:
 
 @dataclass(frozen=True)
 class Callable(Closure):
-    """A constructed lambda, including a partial application. Invisible to triage."""
+    """An evaluated lambda, including a partial application. Invisible to triage."""
+
+
+_KINDS = {type(None): LEAF, Fork: FORK, bytes: FRUIT, Closure: CLOSURE, Callable: CALLABLE}
 
 
 class Cells:
@@ -43,16 +53,18 @@ class Cells:
         self.run_id = uuid4().bytes
 
     def __getitem__(self, ref):
-        if not isinstance(ref, int) or not 0 <= ref < len(self.cells):
+        if not isinstance(ref, int) or not 0 <= ref >> KIND_BITS < len(self.cells):
             raise Abort(f"unknown reference {ref!r}")
-        return self.cells[ref]
+        cell = self.cells[ref >> KIND_BITS]
+        if kind(ref) != _KINDS[type(cell)]:
+            raise Abort(f"invalid cell tag on reference {ref}")
+        return cell
 
     def put(self, cell):
         if cell is None:
             return NIL
         if cell not in self.refs:
-            index = len(self.cells)
-            self.refs[cell] = ClosureRef(index) if isinstance(cell, Closure) else index
+            self.refs[cell] = (len(self.cells) << KIND_BITS) | _KINDS[type(cell)]
             self.cells.append(cell)
         return self.refs[cell]
 
@@ -206,7 +218,7 @@ class Cells:
 
         # Provisional private encoding. List length gives the supplied count.
         args = [arg for arg, _ in self.elements(private, env)]
-        if len(args) >= len(positions) or any(not isinstance(self[a], Closure) for a in args):
+        if len(args) >= len(positions) or any(kind(a) not in (CLOSURE, CALLABLE) for a in args):
             raise Abort("invalid lambda progress")
         return head, header, positions, args, rows
 

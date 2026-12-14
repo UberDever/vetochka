@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from cesk import (Abort, Callable, Closure, HOLE, LINKED, NIL, State, Store, close,
                   inspect, lookup, run, shape, step)
@@ -103,16 +104,16 @@ class MachineTests(unittest.TestCase):
         count = len(s.issued)
         original = [s[arm].right for arm in arms]
 
-        # Even reading the root of either body during construction is a bug.
-        class Guard(list):
-            def __getitem__(self, ref):
-                if ref in original:
-                    raise AssertionError("read an unselected body")
-                return super().__getitem__(ref)
+        # Guard logical reads on either store, including the body root.
+        read = type(s).__getitem__
 
-        s.cells = Guard(s.cells)
-        fn = run(state)
-        s.cells = list(s.cells)
+        def guard(store, ref):
+            if ref in original:
+                raise AssertionError("read an unselected body")
+            return read(store, ref)
+
+        with patch.object(type(s), "__getitem__", guard):
+            fn = run(state)
         _, _, *rows = s.fields(s[fn].value)
         for row, body in zip(rows, original, strict=True):
             saved = s[s[row].right]

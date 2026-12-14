@@ -1,6 +1,7 @@
 """VF front end and CLI. syntax.py is the parser from Vetochka PR #18."""
 import argparse
 import syntax
+from cells import kind
 from cesk import Abort, Closure, Fork, NIL, State, Store, inspect, run
 
 
@@ -112,7 +113,7 @@ def trace(state):
     c, e, s, k = state
     cell = s[c]
     if isinstance(cell, Closure):
-        label = f"Closure(r{cell.value}, r{cell.env})"
+        label = f"{type(cell).__name__}(r{cell.value}, r{cell.env})"
     elif isinstance(tag := s.tag(c, e), bytes):
         label = tag.decode(errors="replace")
     else:
@@ -125,10 +126,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("expression", nargs="?", default=r"(\[x] x)(5)")
     parser.add_argument("--trace", action="store_true")
+    parser.add_argument("--packed", action="store_true", help="use one 8 KiB cell window")
     options = parser.parse_args()
     try:
-        initial = inject(options.expression)
+        store = None
+        if options.packed:
+            from packed import PackedStore
+            store = PackedStore()
+        initial = inject(options.expression, store)
         result = run(initial, trace if options.trace else None)
+        if options.trace:
+            print(f"result r{result} {type(initial.s[result]).__name__} [{kind(result):03b}]")
         print(f"r{result} = {display(initial.s, result)}")
-    except (Abort, syntax.ParseError, TimeoutError) as error:
+    except (Abort, syntax.ParseError, TimeoutError, OverflowError) as error:
         parser.exit(1, f"abort: {error}\n")

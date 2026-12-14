@@ -9,7 +9,8 @@ from __future__ import annotations
 from enum import Enum
 from typing import NamedTuple
 
-from cells import APPLICATIONS, NIL, Abort, Callable, Cells, Closure, ClosureRef, Fork, Ref
+from cells import (APPLICATIONS, CALLABLE, CLOSURE, NIL, Abort, Callable,
+                   Cells, Closure, Fork, Ref, kind)
 
 
 class State(NamedTuple):
@@ -30,9 +31,9 @@ HOLE, LINKED = Missing
 def step(state: State) -> tuple[Ref, State | Ref]:
     c, e, s, k = state
     cell = s[c]
-    if isinstance(cell, Callable):
+    if kind(c) == CALLABLE:
         return NIL, resume(c, s, k)
-    if isinstance(cell, Closure):
+    if kind(c) == CLOSURE:
         return NIL, State(cell.value, cell.env, s, k)
 
     tag = s.tag(c, e)
@@ -46,10 +47,12 @@ def step(state: State) -> tuple[Ref, State | Ref]:
         return NIL, State(clause.right, e, s, (s.close(c, e), *k))
 
     value, site = s.inspect(c, e, focused=True)
+    if kind(value) == CALLABLE:
+        return NIL, resume(value, s, k)
     if tag == b".id":
         tag = s.tag(value, site)
     if tag == b".lambda":
-        result = s.construct(value, site)
+        result = s.evaluate_lambda(value, site)
     elif isinstance(s[value], Fork):
         result = s.extract(value, site)
     else:
@@ -93,19 +96,16 @@ def apply(s: Store, function: Ref, operand: Ref, k: tuple[Ref, ...]) -> State | 
         spelling, _ = s.inspect(operand, NIL, focused=True)
         return resume(s.close(s.issue(s[spelling]), NIL), s, k)
 
+    if kind(function) != CALLABLE:
+        raise Abort("callee is not a lambda")
     head, header, positions, args, rows = s.lambda_fields(raw, definition)
-    keys = positions[len(args)]
-    targets = (operand,) if len(keys) == 1 else s.shape(operand)[1]
-    bindings = [
-        s.record(b".bind", key, target)
-        for key, target in zip(keys, targets)
-    ]
+    bindings = s.bind_position(positions[len(args)], operand)
 
     cases = []
     for row in rows:
         patterns, pair, site = s.row(row, definition, positions)
         saved = s[pair.right]
-        if not isinstance(saved, Closure):
+        if kind(pair.right) != CLOSURE:
             raise Abort("missing case closure")
         env = s.seq(*s.items(saved.env), *bindings)
         updated = s.put(Closure(saved.value, env))
@@ -136,28 +136,39 @@ def run(state, trace=None, limit=10000):
 
 
 class Store(Cells):
-    def __init__(self):
-        super().__init__()
-        self.constructed = {}
+    def bind_position(self, keys, operand):
+        targets = (operand,) if len(keys) == 1 else self.shape(operand)[1]
+        return [self.record(b".bind", key, target) for key, target in zip(keys, targets)]
 
-    def construct(self, raw: Ref, definition: Ref) -> ClosureRef:
-        """Link every case when control first reaches this lambda."""
-        key = (raw, definition)
-        if key in self.constructed:
-            return self.constructed[key]
+    def evaluate_lambda(self, raw: Ref, definition: Ref) -> Ref:
+        """Evaluate a lambda tree. Only a tagged Callable can skip this step."""
         head, header, positions, args, rows = self.lambda_fields(raw, definition)
-        if args:
-            # Partial applications already carry their own case closures.
-            return self.put(Callable(raw, definition))
         declarations = [self.record(b".declare", key)
                         for group in positions for key in group]
+        # Check a copied partial against its actual case environments.
+        # Its private argument list alone cannot certify a callable.
+        for keys, arg in zip(positions, args):
+            declarations.extend(self.bind_position(keys, arg))
         arms = []
         for row in rows:
             _, pair, site = self.row(row, definition, positions)
             # A row taken from a previously constructed function may already
             # wrap its body. Keep its bindings and link under the new header.
             body = pair.right
-            if isinstance(body, ClosureRef) or site != definition:
+            if args:
+                if kind(body) != CLOSURE:
+                    raise Abort("missing partial body")
+                # Keep the original argument and declaration in the same
+                # layer. Replaying a second layer can capture an operand.
+                entries = list(self.items(self[body].env))
+                if (not entries or self[self[entries[0]].left] != b".extend"
+                        or entries[1:] != declarations):
+                    raise Abort("invalid lambda progress")
+                arms.append(self.put(Fork(self.close(pair.left, site), body)))
+                continue
+            if kind(body) == CALLABLE:
+                parent = body  # A case can return an already evaluated lambda.
+            elif kind(body) == CLOSURE or site != definition:
                 parent = self.extract(body, site)
                 body = self[parent].value
             else:
@@ -165,16 +176,14 @@ class Store(Cells):
             env = self.seq(self.record(b".extend", parent), *declarations)
             saved = self.put(Closure(body, env))
             arms.append(self.put(Fork(self.close(pair.left, site), saved)))
-        tree = self.seq(*head, NIL, header, *arms)
-        result = self.put(Callable(tree, definition))
-        self.constructed[key] = self.constructed[tree, definition] = result
-        return result
+        tree = self.seq(*head, self.seq(*args), header, *arms)
+        return self.put(Callable(tree, definition))
 
-    def extract(self, value: Ref, env: Ref) -> ClosureRef:
+    def extract(self, value: Ref, env: Ref) -> Ref:
         """A lazy view of a subtree. Ignore unfilled links at lookup time."""
         original = self.close(value, env)
         cell = self[original]
-        if cell.env == NIL:
+        if kind(original) == CALLABLE or cell.env == NIL:
             return original
         first = self[cell.env].left
         if self[self[first].left] == b".extract":
@@ -182,8 +191,8 @@ class Store(Cells):
         view = self.seq(self.record(b".extract", original))
         return self.close(cell.value, view)
 
-    def close(self, value: Ref, env: Ref) -> ClosureRef:
-        if isinstance(value, ClosureRef):
+    def close(self, value: Ref, env: Ref) -> Ref:
+        if kind(value) in (CLOSURE, CALLABLE):
             return value
         return self.put(Closure(value, env))
 
@@ -193,6 +202,8 @@ class Store(Cells):
         later = []
         while True:
             cell = self[value]
+            if focused and kind(value) == CALLABLE:
+                return value, NIL
             if isinstance(cell, Closure):
                 value, env = cell.value, cell.env
                 continue
@@ -243,7 +254,7 @@ class Store(Cells):
                 if tag == b".extract":
                     if result is LINKED:
                         result = HOLE
-                    elif result is not HOLE and isinstance(result, ClosureRef):
+                    elif result is not HOLE and kind(result) == CLOSURE:
                         result = self.extract(result, NIL)
                 if result is HOLE:
                     result = previous
