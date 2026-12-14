@@ -3,6 +3,7 @@
 Store supplies inspect and close for fields that cross closure boundaries.
 """
 from dataclasses import dataclass
+from uuid import uuid4
 
 Ref = int
 NIL = 0
@@ -29,6 +30,8 @@ class Cells:
     def __init__(self):
         self.cells = [None]
         self.refs = {}
+        self.issued = {}
+        self.run_id = uuid4().bytes
 
     def __getitem__(self, ref):
         if not isinstance(ref, int) or not 0 <= ref < len(self.cells):
@@ -64,10 +67,12 @@ class Cells:
         """Read a structural position without walking its children as expressions."""
         ref, env = self.inspect(ref, env, follow=False)
         pair = self[ref]
-        # An identifier needs a payload slot. In particular, [operand] is
-        # the last cons of a list, even if operand itself denotes .id.
-        if isinstance(pair, Fork) and isinstance(self[pair.right], (Fork, Closure)):
-            return self.inspect(ref, env)
+        # A list suffix such as [.id, private] can itself start with
+        # the tag when the spelling is ".id". An ID needs two fields.
+        if isinstance(pair, Fork):
+            tail = self[pair.right]
+            if isinstance(tail, Closure) or (isinstance(tail, Fork) and tail.right != NIL):
+                return self.inspect(ref, env)
         return ref, env
 
     def tag(self, ref, env=NIL):
@@ -146,31 +151,37 @@ class Cells:
             yield item, env
             ref = pair.right
 
-    def name_of(self, value, env):
+    def issue(self, spelling):
+        if not isinstance(spelling, bytes):
+            raise Abort("expected name bytes")
+        try:
+            spelling.decode()
+        except UnicodeDecodeError:
+            raise Abort("invalid UTF-8 name") from None
+        private = self.put(self.run_id + len(self.issued).to_bytes(8, "big"))
+        self.issued[private] = spelling
+        return self.record(b".id", self.put(spelling), private)
+
+    def identity(self, value, env):
+        """Read the fields at their saved sites, without following the ID itself."""
         value, env = self.inspect(value, env, follow=False)
         if self.tag(value, env) != b".id":
             raise Abort("expected an identifier")
         fields = self.fields(value, env)
-        if len(fields) != 1:
+        if len(fields) != 2:
             raise Abort("invalid identifier")
-        payload, _ = self.inspect(fields[0], env)
-        name = self[payload]
-        if not isinstance(name, bytes):
-            raise Abort("expected name bytes")
-        try:
-            name.decode()
-        except UnicodeDecodeError:
-            raise Abort("invalid UTF-8 name") from None
-        return name
+        spelling, private = (self.inspect(field, env)[0] for field in fields)
+        if private not in self.issued or self.issued[private] != self[spelling]:
+            raise Abort("invalid identifier spelling or private field")
+        return private
 
     def declaration(self, item, env):
-        # A written slot declares its name. A supplied slot carries the
-        # environment in which the header or clause list was assembled.
+        # A supplied slot may be reached through several builder parameters.
         if not isinstance(self[item], Closure):
-            return self.name_of(item, env)
+            return self.identity(item, env)
         value, scope = self.inspect(item, env, focused=True)
-        self.name_of(value, scope)  # Reject a supplied non-identifier.
-        return Closure(value, scope)
+        self.identity(value, scope)
+        return self.close(value, scope)
 
     def lambda_fields(self, ref, env):
         if self.tag(ref, env) != b".lambda":

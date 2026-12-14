@@ -1,4 +1,4 @@
-"""Pure v0 CESK machine. A step emits ~ and a new state or an answer ref.
+"""v0 CESK machine. A step emits ~ and a new state or an answer ref.
 
 Control is a value reference. K holds closure references, top first.
 Might's apply-proc and apply-kont correspond to apply and resume here.
@@ -42,8 +42,6 @@ def step(state: State) -> tuple[Ref, State | Ref]:
         if clause is None:
             return NIL, State(body, e, s, k)
         return NIL, State(clause.right, e, s, (s.close(c, e), *k))
-    if tag == b".intrinsic":
-        raise Abort("intrinsic protocol unspecified")
 
     value, site = s.inspect(c, e, focused=True)
     return NIL, resume(s.close(value, site), s, k)
@@ -58,8 +56,8 @@ def resume(value: Ref, s: Store, k: tuple[Ref, ...]) -> State | Ref:
     tag = s.tag(tree, site)
     if tag == b".binder":
         head, clause, tail, body = s.binder(tree, site)
-        name = s.declaration(clause.left, site)
-        binding = s.record(b".bind", s.put(name), value)
+        key = s.declaration(clause.left, site)
+        binding = s.record(b".bind", key, value)
         prefix = s.seq(s.record(b".extend", pending), binding)
         # A supplied clause list has its own site. Its suffix receives the
         # completed binding without taking on the caller's other names.
@@ -76,21 +74,27 @@ def resume(value: Ref, s: Store, k: tuple[Ref, ...]) -> State | Ref:
 
 
 def apply(s: Store, function: Ref, operand: Ref, k: tuple[Ref, ...]) -> State | Ref:
-    """Supply one argument to every row, then deliver a partial or enter one body."""
+    """Apply unique or supply one argument to every lambda row."""
     raw, definition = s.inspect(function, NIL, follow=False)
+    if s.tag(raw, definition) == b".intrinsic":
+        fields = s.fields(raw, definition)
+        if len(fields) != 1 or s[s.inspect(fields[0], definition)[0]] != b".unique":
+            raise Abort("unknown intrinsic")
+        spelling, _ = s.inspect(operand, NIL, focused=True)
+        return resume(s.close(s.issue(s[spelling]), NIL), s, k)
+
     head, header, positions, args, rows = s.lambda_fields(raw, definition)
     if not args:
         declarations = [
-            s.record(b".declare", s.put(name))
-            for group in positions for name in group
+            s.record(b".declare", key)
+            for group in positions for key in group
         ]
-        initial = s.seq(s.record(b".extend", function), *declarations)
 
-    names = positions[len(args)]
-    targets = (operand,) if len(names) == 1 else s.shape(operand)[1]
+    keys = positions[len(args)]
+    targets = (operand,) if len(keys) == 1 else s.shape(operand)[1]
     bindings = [
-        s.record(b".bind", s.put(name), target)
-        for name, target in zip(names, targets)
+        s.record(b".bind", key, target)
+        for key, target in zip(keys, targets)
     ]
 
     cases = []
@@ -100,10 +104,13 @@ def apply(s: Store, function: Ref, operand: Ref, k: tuple[Ref, ...]) -> State | 
             saved = s[pair.right]
             if not isinstance(saved, Closure):
                 raise Abort("missing partial body")
-            body, prefix = saved.value, saved.env
+            body, prefix = saved.value, s.items(saved.env)
         else:
-            body, prefix = pair.right, initial
-        env = s.seq(*s.items(prefix), *bindings)
+            body = pair.right
+            # A supplied row closes over the site that built it.
+            parent = function if site == definition else s.close(body, site)
+            prefix = (s.record(b".extend", parent), *declarations)
+        env = s.seq(*prefix, *bindings)
         updated = s.put(Closure(body, env))
         cases.append((patterns, s.close(pair.left, site), updated))
 
@@ -147,16 +154,16 @@ class Store(Cells):
             if not follow or self.tag(value, env) != b".id":
                 return value, env
 
-            name = self.name_of(value, env)
-            target = self.lookup(env, name)
+            identity = self.identity(value, env)
+            target = self.lookup(env, identity)
             if target is LINKED and focused:
-                raise Abort(f"unbound identifier {name.decode()}")
+                raise Abort(f"unbound identifier {self.issued[identity].decode()}")
             if target in (HOLE, LINKED):
                 return value, env
             value = target
 
-    def lookup(self, env: Ref, name: bytes) -> Missing | Ref:
-        """Fold one name over the ordered entries. The work list handles deep chains."""
+    def lookup(self, env: Ref, identity: Ref) -> Missing | Ref:
+        """Fold one identity over the ordered entries. The work list handles deep chains."""
         entries = iter(self.items(env))
         result = inherited = HOLE
         parents = []
@@ -172,12 +179,15 @@ class Store(Cells):
                     result = inherited = HOLE
                     break
                 declared = self[key]
-                matches = declared == name
+                matches = key == identity
                 if isinstance(declared, Closure):
                     # A different builder parameter can carry the same hole.
-                    matches = self.name_of(key, NIL) == name
+                    supplied = self.identity(key, NIL)
+                    matches = supplied == identity
                     if not matches and inherited not in (HOLE, LINKED):
-                        matches = Closure(*self.inspect(inherited, NIL)) == declared
+                        other, site = self.inspect(inherited, NIL)
+                        matches = (self.tag(other, site) == b".id" and
+                                   self.identity(other, site) == supplied)
                 if matches:
                     result = LINKED if tag == b".declare" else args[0]
             else:
@@ -194,4 +204,3 @@ close = Store.close
 inspect = Store.inspect
 lookup = Store.lookup
 shape = Store.shape
-name_of = Store.name_of

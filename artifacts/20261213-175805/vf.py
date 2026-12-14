@@ -1,10 +1,18 @@
 """VF front end and CLI. syntax.py is the parser from Vetochka PR #18."""
 import argparse
 import syntax
-from cesk import Abort, Closure, Fork, NIL, State, Store, inspect, name_of, run
+from cesk import Abort, Closure, Fork, NIL, State, Store, inspect, run
 
 
-def lower(s, node):
+def lower(s, node, scope, free):
+    """Resolve authored declarations while lowering. Raw lists stay data."""
+    def term(child):
+        return lower(s, child, scope, free)
+
+    def declare(name):
+        scope[name] = s.issue(name.encode())
+        return scope[name]
+
     match node:
         case ("leaf",):
             return NIL
@@ -15,51 +23,67 @@ def lower(s, node):
         case ("int", n):
             return s.record(b".i64", s.put(n.to_bytes(8, "little", signed=True)))
         case ("id", name):
-            return s.record(b".id", s.put(name.encode()))
+            if name in scope:
+                return scope[name]
+            if name not in free:
+                free[name] = s.issue(name.encode())
+            return free[name]
         case ("list", items):
-            return s.seq(*(lower(s, item) for item in items))
+            return s.seq(*(term(item) for item in items))
         case ("nyad", children):
             left, *right = children
-            return s.put(Fork(lower(s, left), lower(s, right[0]) if right else NIL))
+            return s.put(Fork(term(left), term(right[0]) if right else NIL))
         case ("call", callee, args):
             if len(args) > 1:
                 raise Abort("unary ANF only, bind intermediate calls explicitly")
-            return s.record(b".$", lower(s, callee), lower(s, args[0]) if args else NIL)
+            return s.record(b".$", term(callee), term(args[0]) if args else NIL)
         case ("apply-list", callee, items):
-            return s.record(b".$", lower(s, callee), lower(s, ("list", items)))
+            return s.record(b".$", term(callee), term(("list", items)))
         case ("binder", clauses, body):
+            scope = scope.copy()
             pairs = []
             for clause in clauses:
                 match clause:
-                    case ("infix", ["="], [("id", _) as name, rhs]):
-                        pairs.append(s.put(Fork(lower(s, name), lower(s, rhs))))
+                    case ("infix", ["="], [("id", name), rhs]):
+                        value = term(rhs)
+                        pairs.append(s.put(Fork(declare(name), value)))
                     case _:
                         raise Abort("expected name = expression")
-            return s.record(b".binder", s.seq(*pairs), lower(s, body))
+            return s.record(b".binder", s.seq(*pairs), term(body))
         case ("lambda", params, body):
+            scope = scope.copy()
             positions = []
             for param in params:
                 group = param[1] if param[0] == "nyad" else [param]
                 if any(name[0] != "id" for name in group):
                     raise Abort("expected parameter names")
-                positions.append(s.seq(*(lower(s, name) for name in group)))
+                positions.append(s.seq(*(declare(name) for _, name in group)))
             if body[0] == "rows":
                 rows = body[1]
             else:
                 rows = [("row", [("symbol", ".*")] * len(params), body)]
-            arms = [s.put(Fork(lower(s, ("list", patterns)), lower(s, expr)))
+            arms = [s.put(Fork(term(("list", patterns)), term(expr)))
                     for _, patterns, expr in rows]
             return s.record(b".lambda", NIL, s.seq(*positions), *arms)
         case _:
             raise Abort(f"outside the v0 fragment: {node[0]}")
 
 
-def inject(source, store=None, env=NIL):
+def inject(source, store=None, env=NIL, *, bindings=None):
     s = Store() if store is None else store
     _, forms = syntax.parse(source)
     if len(forms) != 1:
         raise Abort("expected one expression")
-    return State(lower(s, forms[0]), env, s)
+    free = {}
+    control = lower(s, forms[0], {}, free)
+    imports = dict(bindings or {})
+    if "unique" in free and "unique" not in imports:
+        imports["unique"] = s.close(s.record(b".intrinsic", s.put(b".unique")), NIL)
+    entries = [s.record(b".bind", s.identity(free[name], NIL), value)
+               for name, value in imports.items() if name in free]
+    if entries:
+        env = s.seq(*s.items(env), *entries)
+    return State(control, env, s)
 
 
 def display(s, value, env=NIL):
@@ -75,7 +99,7 @@ def display(s, value, env=NIL):
         return text if text.startswith(".") else "{" + text + "}"
     tag = s.tag(ref, env)
     if tag == b".id":
-        return name_of(s, ref, env).decode()
+        return s.issued[s.identity(ref, env)].decode()
     if tag == b".i64":
         payload, _ = inspect(s, s.fields(ref, env)[0], env)
         return str(int.from_bytes(s[payload], "little", signed=True))

@@ -8,11 +8,8 @@ from vf import display, inject
 class MachineTests(unittest.TestCase):
     def result(self, source, **bindings):
         s = Store()
-        entries = []
-        for name, expr in bindings.items():
-            value = close(s, inject(expr, s).c, NIL)
-            entries.append(s.record(b".bind", s.put(name.encode()), value))
-        result = run(inject(source, s, s.seq(*entries)))
+        imports = {name: close(s, inject(expr, s).c, NIL) for name, expr in bindings.items()}
+        result = run(inject(source, s, bindings=imports))
         return display(s, result)
 
     def test_identity_stack_and_return_reference(self):
@@ -39,7 +36,7 @@ class MachineTests(unittest.TestCase):
 
     def test_ordered_relations(self):
         s = Store()
-        x = s.put(b"x")
+        x = s.identity(s.issue(b"x"), NIL)
         five, seven = s.put(b"5"), s.put(b"7")
         d = s.record(b".declare", x)
         b = s.record(b".bind", x, five)
@@ -50,7 +47,7 @@ class MachineTests(unittest.TestCase):
             ([b, extend], five), ([b, shadow], seven), ([shadow, b], five),
             ([s.record(b".bind", x, NIL)], NIL),
         ]:
-            self.assertEqual(lookup(s, s.seq(*entries), b"x"), expected)
+            self.assertEqual(lookup(s, s.seq(*entries), x), expected)
 
     def test_hole_and_linked(self):
         self.assertEqual(self.result(r"(\[x] z)(~)"), "z")
@@ -89,12 +86,12 @@ class MachineTests(unittest.TestCase):
         s = Store()
         tree = inject(r"(\[x] x)(.ok)", s).c
         app = close(s, tree, NIL)
-        env = s.seq(s.record(b".bind", s.put(b"code"), app))
+        imports = {"code": app}
         for source in (r"(\[x] x)(code)", r"=[a = (\[x] x)(code)] a"):
-            self.assertEqual(run(inject(source, s, env)), app)
+            self.assertEqual(run(inject(source, s, bindings=imports)), app)
         self.assertEqual(display(s, run(State(app, NIL, s))), ".ok")
         with self.assertRaises(Abort):
-            run(inject("code(.x)", s, env))
+            run(inject("code(.x)", s, bindings=imports))
 
     def test_partial_reuse_and_all_rows(self):
         source = r"""(\[x, ~[l,r]]
@@ -104,16 +101,19 @@ class MachineTests(unittest.TestCase):
         state = inject(source)
         s = state.s
         partial = run(state)
-        private, _, *rows = s.fields(s[partial].value)
+        private, header, *rows = s.fields(s[partial].value)
+        a, b = s.items(header)
+        x, = s.items(a)
+        _, r = s.items(b)
         arg, = s.items(private)
         for row in rows:
             env = s[s[row].right].env
-            self.assertEqual(lookup(s, env, b"x"), arg)
-            self.assertIs(lookup(s, env, b"r"), LINKED)
-        env = s.seq(s.record(b".bind", s.put(b"p"), partial))
+            self.assertEqual(lookup(s, env, s.identity(x, NIL)), arg)
+            self.assertIs(lookup(s, env, s.identity(r, NIL)), LINKED)
         for operand, expected in (("~", ".first"), (".ok", ".ok"),
                                   ("~[.a,.b]", "~[.first, .b]"), ("~", ".first")):
-            self.assertEqual(display(s, run(inject(f"p({operand})", s, env))), expected)
+            call = inject(f"p({operand})", s, bindings={"p": partial})
+            self.assertEqual(display(s, run(call)), expected)
 
     def test_inspecting_partial_body_installs_its_environment(self):
         state = inject(r"=[y = .outer] (\[x,y] y)(.a)")
@@ -183,26 +183,99 @@ class MachineTests(unittest.TestCase):
                      length = fix(len)] length([.a,.b,.c])"""
         self.assertEqual(self.result(expr), "~[.s, ~[.s, ~[.s, ~]]]")
 
-    def test_dynamic_identifier(self):
-        prefix = r"=[build = \[name] [.lambda, ~, [[[.id, name]]], ~[[.*], [.id, name]]], "
-        self.assertEqual(self.result(prefix + "f = build({имя})] f({hello})"), "{hello}")
-        # The header reads name in the builder. The body reads the new parameter.
-        expr = prefix + "f = build({name})] f({hello})"
-        self.assertEqual(self.result(expr), "hello")  # a hole named hello
-        self.assertEqual(self.result(expr, hello=".resolved"), ".resolved")
+    def test_authored_identity_and_shadowing(self):
+        state = inject(r"\[x] ~[x,\[x] x]")
+        s = state.s
+        _, header, row = s.fields(state.c)
+        outer = next(s.items(next(s.items(header))))
+        pair = s[s[row].right]
+        _, inner_header, inner_row = s.fields(pair.right)
+        inner = next(s.items(next(s.items(inner_header))))
+        self.assertEqual(pair.left, outer)
+        self.assertEqual(s[inner_row].right, inner)
+        self.assertNotEqual(outer, inner)
+        self.assertEqual(self.result("=[x = .first, x = ~[x,.second]] x"), "~[.first, .second]")
 
-    def test_computed_name_uses_current_case(self):
-        expr = r"=[name = {x}, x = .outer, y = .inner] (\[name] [.id, name])({y})"
-        self.assertEqual(self.result(expr), ".inner")
+    def test_free_identity_is_local_to_one_parse(self):
+        state = inject("~[x,x]")
+        pair = state.s[state.c]
+        self.assertEqual(pair.left, pair.right)
+        self.assertNotEqual(pair.left, inject("x", state.s).c)
 
-    def test_closed_payload_supplies_only_the_spelling(self):
-        s = Store()
-        builder = s.seq(s.record(b".bind", s.put(b"name"), s.put(b"name")))
-        payload = close(s, inject("name", s).c, builder)
-        occurrence = s.record(b".id", payload)
-        case = s.seq(s.record(b".bind", s.put(b"name"), s.put(b"hello")))
-        result = run(State(occurrence, case, s))
-        self.assertEqual(display(s, result), "{hello}")
+    def test_unique_is_fresh_per_call(self):
+        state = inject("unique({имя})")
+        s = state.s
+        first, second = run(state), run(state)
+        self.assertEqual(display(s, first), "имя")
+        self.assertNotEqual(first, second)
+        self.assertNotEqual(first, run(inject("имя", s)))
+        self.assertEqual(self.result(r"=[unique = \[x] x] unique(.ok)"), ".ok")
+        self.assertEqual(self.result("=[u = unique, n = {x}] u(n)"), "x")
+        for value in ("~", "~[.a,.b]", "~{ff}", "missing"):
+            with self.subTest(value=value), self.assertRaises(Abort):
+                self.result(f"unique({value})")
+
+    def test_unique_generated_lambda_and_binder(self):
+        expr = """=[i = unique({x}), j = unique({x}), h = [[i]],
+                    f = [.lambda, ~, h, ~[[.*], ~[i,~[j,x]]]]] f(.ok)"""
+        self.assertEqual(self.result(expr), "~[.ok, ~[x, x]]")
+        expr = """=[i = unique({x}), j = unique({x}), cs = [~[i,.ok]]]
+                  [.binder, cs, ~[i,j]]"""
+        self.assertEqual(self.result(expr), "~[.ok, x]")
+
+    def test_supplied_row_keeps_its_issued_identifiers(self):
+        expr = r"""=[build = \[h,c] [.lambda, ~, h, c], i = unique({x}), j = unique({x}),
+                     p = build([[i]]), f = p(~[[.*], ~[i,j]])] f(.ok)"""
+        self.assertEqual(self.result(expr), "~[.ok, x]")
+
+    def test_unique_accepts_tag_spelling(self):
+        self.assertEqual(self.result("unique({.id})"), ".id")
+
+    def test_recursive_call_forwards_the_same_parameter(self):
+        expr = r"""=[f = \[self,flag,x]
+                         ?[.*, .fruit, .*] =[g = self(self), h = g(~)] h(x)
+                         ?[.*, .leaf, .*] x,
+                     start = f(f), go = start(.again)] go(.ok)"""
+        self.assertEqual(self.result(expr), ".ok")
+
+    def test_reconstruct_identifier_through_triage(self):
+        expr = r"""=[i = unique({x}), copy = \[~[tag,fields]] ?[.fork] ~[tag,fields],
+                     j = copy(i), h = [[j]], f = [.lambda, ~, h, ~[[.*], i]]] f(.ok)"""
+        self.assertEqual(self.result(expr), ".ok")
+
+    def test_rebuild_from_private_field_and_reject_renaming(self):
+        prefix = r"""=[i = unique({x}), head = \[~[h,t]] h, tail = \[~[h,t]] t,
+                      fields = tail(i), rest = tail(fields), key = head(rest),
+                      cs = [~[i,.ok]]] [.binder, cs, """
+        self.assertEqual(self.result(prefix + "[.id,{x},key]]"), ".ok")
+        with self.assertRaisesRegex(Abort, "invalid identifier"):
+            self.result(prefix + "[.id,{y},key]]")
+
+    def test_unique_is_only_issued_when_called(self):
+        state = inject(r"=[f = \[x] unique(x)] f")
+        count = len(state.s.issued)
+        run(state)
+        self.assertEqual(len(state.s.issued), count)
+        expr = r"""=[x = .outer, make = \[n] unique(n), i = make({x}), j = make({x}),
+                     h = [[i]], f = [.lambda, ~, h, ~[[.*], ~[x,~[i,j]]]]] f(.ok)"""
+        self.assertEqual(self.result(expr), "~[.outer, ~[.ok, x]]")
+
+    def test_linked_identifier_exposes_its_complete_tree(self):
+        expr = r"""(\[~[l,r]] ?[.leaf]
+                   (\[~[tag,fields]] ?[.fork] [~[tag,fields]])(r))(~)"""
+        state = inject(expr)
+        s = state.s
+        callee, _ = s.application(state.c)
+        _, header, _ = s.fields(callee)
+        _, original = s.items(next(s.items(header)))
+        # Inspect the copy as a child. Focusing r itself must still abort.
+        _, (copy, _) = shape(s, run(state))
+        self.assertEqual(s.identity(copy, NIL), s.identity(original, NIL))
+
+    def test_fabricated_identifier_cannot_resolve(self):
+        for expr in (r"(\[x] [.id,{x}])(.secret)", "[.id,{x},{fake}]"):
+            with self.subTest(expr=expr), self.assertRaisesRegex(Abort, "invalid identifier"):
+                self.result(expr)
 
     def test_unused_computed_name_is_lazy(self):
         self.assertEqual(self.result(r"(\[x] .ok)([.id, missing])"), ".ok")
@@ -231,8 +304,9 @@ class MachineTests(unittest.TestCase):
     def test_lambda_spine_from_binding(self):
         expr = "=[tail = [~, [[x]], ~[[.*], x]], f = ~[.lambda, tail]] f(.ok)"
         self.assertEqual(self.result(expr), ".ok")
-        indirect = """=[kind = .id, tail = [~, [[x]], ~[[.*], x]],
-                       f = ~[.lambda, [kind, {tail}]]] f(.ok)"""
+        indirect = r"""=[kind = .id, i = unique({tail}), get = \[~[t,f]] f,
+                         fields = get(i), cs = [~[i, [~, [[x]], ~[[.*],x]]]]]
+                       [.binder, cs, ~[.lambda, ~[kind, fields]](.ok)]"""
         self.assertEqual(self.result(indirect), ".ok")
 
     def test_last_list_element_can_be_the_id_symbol(self):
@@ -254,7 +328,8 @@ class MachineTests(unittest.TestCase):
         self.assertEqual(self.result(expr), ".ok")
 
     def test_dynamic_identifier_tag_and_spine(self):
-        expr = "=[kind = .id, fields = [{x}], x = .ok] ~[kind, fields]"
+        expr = r"""=[kind = .id, i = unique({x}), get = \[~[t,f]] f,
+                    fields = get(i), cs = [~[i, .ok]]] [.binder, cs, ~[kind, fields]]"""
         self.assertEqual(self.result(expr), ".ok")
 
     def test_two_position_triage(self):
