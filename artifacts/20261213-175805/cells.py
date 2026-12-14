@@ -30,6 +30,11 @@ class Closure:
     env: Ref
 
 
+@dataclass(frozen=True)
+class Callable(Closure):
+    """A constructed lambda, including a partial application. Invisible to triage."""
+
+
 class Cells:
     def __init__(self):
         self.cells = [None]

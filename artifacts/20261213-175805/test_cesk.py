@@ -1,6 +1,6 @@
 import unittest
 
-from cesk import (Abort, Closure, HOLE, LINKED, NIL, State, Store, close,
+from cesk import (Abort, Callable, Closure, HOLE, LINKED, NIL, State, Store, close,
                   inspect, lookup, run, shape, step)
 from vf import display, inject
 
@@ -122,6 +122,22 @@ class MachineTests(unittest.TestCase):
                 self.assertIs(s.lookup(saved.env, key), LINKED)
         self.assertEqual(len(s.issued), count)
         self.assertEqual(self.result(r"=[f = \[x] missing] f(.arg)"), "missing")
+
+    def test_callable_is_private_to_the_machine(self):
+        state = inject(r"\[x,y] x")
+        s = state.s
+        raw = s.close(state.c, state.e)
+        fn = run(state)
+        partial = run(inject("f(.first)", s, bindings={"f": fn}))
+        self.assertIs(type(s[raw]), Closure)
+        for ref in (fn, partial):
+            self.assertIsInstance(s[ref], Closure)
+            self.assertIsInstance(s[ref], Callable)
+            self.assertEqual(run(State(ref, NIL, s)), ref)
+        for ref in (raw, fn, partial):
+            kind, (head, _) = s.shape(ref)
+            self.assertEqual(kind, b".fork")
+            self.assertEqual(display(s, head), ".lambda")
 
     def test_only_entered_lambdas_validate_the_header(self):
         bad = "[.lambda, ~, [[.bad]], ~[[.*], .ok]]"

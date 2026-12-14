@@ -9,7 +9,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import NamedTuple
 
-from cells import APPLICATIONS, NIL, Abort, Cells, Closure, ClosureRef, Fork, Ref
+from cells import APPLICATIONS, NIL, Abort, Callable, Cells, Closure, ClosureRef, Fork, Ref
 
 
 class State(NamedTuple):
@@ -30,6 +30,8 @@ HOLE, LINKED = Missing
 def step(state: State) -> tuple[Ref, State | Ref]:
     c, e, s, k = state
     cell = s[c]
+    if isinstance(cell, Callable):
+        return NIL, resume(c, s, k)
     if isinstance(cell, Closure):
         return NIL, State(cell.value, cell.env, s, k)
 
@@ -113,7 +115,7 @@ def apply(s: Store, function: Ref, operand: Ref, k: tuple[Ref, ...]) -> State | 
     if len(args) < len(positions):
         arms = [s.put(Fork(patterns, body)) for _, patterns, body in cases]
         partial = s.seq(*head, s.seq(*args), header, *arms)
-        return resume(s.close(partial, definition), s, k)
+        return resume(s.put(Callable(partial, definition)), s, k)
 
     for patterns, _, body in cases:
         if all(pattern == b".*" or pattern == s.shape(arg)[0]
@@ -146,7 +148,7 @@ class Store(Cells):
         head, header, positions, args, rows = self.lambda_fields(raw, definition)
         if args:
             # Partial applications already carry their own case closures.
-            return self.close(raw, definition)
+            return self.put(Callable(raw, definition))
         declarations = [self.record(b".declare", key)
                         for group in positions for key in group]
         arms = []
@@ -164,7 +166,7 @@ class Store(Cells):
             saved = self.put(Closure(body, env))
             arms.append(self.put(Fork(self.close(pair.left, site), saved)))
         tree = self.seq(*head, NIL, header, *arms)
-        result = self.close(tree, definition)
+        result = self.put(Callable(tree, definition))
         self.constructed[key] = self.constructed[tree, definition] = result
         return result
 
