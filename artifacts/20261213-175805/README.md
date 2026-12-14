@@ -1,5 +1,7 @@
 # v0 CESK experiment
 
+The [implementation draft](../20261214-085409/machine.md) describes the runtime values, dispatch rules and worked traces.
+
 Run from this directory with Python 3.10 or later.
 
 ```sh
