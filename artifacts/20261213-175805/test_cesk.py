@@ -131,6 +131,58 @@ class MachineTests(unittest.TestCase):
     def test_first_matching_row(self):
         self.assertEqual(self.result(r"(\[x] ?[.*] .first ?[.leaf] .second)(~)"), ".first")
 
+    def test_written_and_supplied_headers(self):
+        inline = r"=[build = \[p] [.lambda, ~, [[p]], ~[[.*], p]], f = build(.bogus)] f(.ok)"
+        self.assertEqual(self.result(inline), ".ok")
+        supplied = r"""=[build = \[p] =[h = [[p]]] [.lambda, ~, h, ~[[.*], p]],
+                         f = build(.bogus)] f(.ok)"""
+        with self.assertRaisesRegex(Abort, "expected an identifier"):
+            self.result(supplied)
+
+    def test_generated_parameter_and_its_occurrences(self):
+        expr = r"""=[build = \[p] =[h = [[p]]] [.lambda, ~, h, ~[[.*], ~[p,x]]],
+                     f = build(x), x = .caller] f(.ok)"""
+        self.assertEqual(self.result(expr), "~[.ok, .ok]")
+
+    def test_spliced_parameter_preserves_unrelated_binding(self):
+        expr = """=[p = x, header = [[p]], p = .other,
+                    f = [.lambda, ~, header, ~[[.*], ~[p,x]]]] f(.ok)"""
+        self.assertEqual(self.result(expr), "~[.other, .ok]")
+
+    def test_generated_parameter_in_reused_partial(self):
+        expr = r"""=[build = \[p] =[h = [[p],[q]]] [.lambda, ~, h, ~[[.*,.*], ~[x,q]]],
+                     f = build(x), g = f(.first), a = g(.a), b = g(.b)] ~[a,b]"""
+        self.assertEqual(self.result(expr), "~[~[.first, .a], ~[.first, .b]]")
+
+    def test_written_and_supplied_clauses(self):
+        self.assertEqual(self.result("=[p = .bogus, p = .ok] p"), ".ok")
+        with self.assertRaisesRegex(Abort, "expected an identifier"):
+            self.result("=[p = .bogus, cs = [~[p, .ok]]] [.binder, cs, p]")
+        expr = "=[p = x, cs = [~[a, .a], ~[p, .ok]]] [.binder, cs, ~[a,x]]"
+        self.assertEqual(self.result(expr), "~[.a, .ok]")
+
+    def test_supplied_clauses_see_the_prefix_and_their_lexical_site(self):
+        expr = """=[i = x, a = .early, cs = [~[i, .ok], ~[b, ~[i,a]]],
+                    a = .late] [.binder, cs, b]"""
+        self.assertEqual(self.result(expr), "~[.ok, .early]")
+
+    def test_same_identifier_through_different_builder_parameters(self):
+        for body, use in [
+            ("=[h = [[d]]] [.lambda, ~, h, ~[[.*], b]]", "f(.ok)"),
+            ("=[cs = [~[d, .ok]]] [.binder, cs, b]", "f"),
+        ]:
+            expr = r"=[i = x, mk = \[d,b] " + body + ", m = mk(i), f = m(i)] " + use
+            with self.subTest(body=body):
+                self.assertEqual(self.result(expr), ".ok")
+
+    def test_fix_length(self):
+        expr = r"""=[fix = \[f] =[w = \[x,v] =[self = x(x), fs = f(self), r = fs(v)] r,
+                                  g = w(w)] g,
+                     len = \[rec, ~[h,t]] ?[.*, .leaf] ~
+                                          ?[.*, .fork] =[n = rec(t)] ~[.s, n],
+                     length = fix(len)] length([.a,.b,.c])"""
+        self.assertEqual(self.result(expr), "~[.s, ~[.s, ~[.s, ~]]]")
+
     def test_dynamic_identifier(self):
         prefix = r"=[build = \[name] [.lambda, ~, [[[.id, name]]], ~[[.*], [.id, name]]], "
         self.assertEqual(self.result(prefix + "f = build({имя})] f({hello})"), "{hello}")

@@ -58,11 +58,14 @@ def resume(value: Ref, s: Store, k: tuple[Ref, ...]) -> State | Ref:
     tag = s.tag(tree, site)
     if tag == b".binder":
         head, clause, tail, body = s.binder(tree, site)
-        name = s.name_of(clause.left, site)
-        prefix = s.seq(
-            s.record(b".extend", pending),
-            s.record(b".bind", s.put(name), value),
-        )
+        name = s.declaration(clause.left, site)
+        binding = s.record(b".bind", s.put(name), value)
+        prefix = s.seq(s.record(b".extend", pending), binding)
+        # A supplied clause list has its own site. Its suffix receives the
+        # completed binding without taking on the caller's other names.
+        if isinstance(s[tail], Closure):
+            scope = s.seq(s.record(b".extend", tail), binding)
+            tail = s.close(s[tail].value, scope)
         next_tree = s.seq(*head, tail, body) if tail else body
         return State(next_tree, prefix, s, k)
 
@@ -155,7 +158,7 @@ class Store(Cells):
     def lookup(self, env: Ref, name: bytes) -> Missing | Ref:
         """Fold one name over the ordered entries. The work list handles deep chains."""
         entries = iter(self.items(env))
-        result = HOLE
+        result = inherited = HOLE
         parents = []
         while True:
             for entry in entries:
@@ -166,9 +169,16 @@ class Store(Cells):
                         continue
                     parents.append((entries, result))
                     entries = iter(self.items(self[key].env))
-                    result = HOLE
+                    result = inherited = HOLE
                     break
-                if self[key] == name:
+                declared = self[key]
+                matches = declared == name
+                if isinstance(declared, Closure):
+                    # A different builder parameter can carry the same hole.
+                    matches = self.name_of(key, NIL) == name
+                    if not matches and inherited not in (HOLE, LINKED):
+                        matches = Closure(*self.inspect(inherited, NIL)) == declared
+                if matches:
                     result = LINKED if tag == b".declare" else args[0]
             else:
                 if not parents:
@@ -176,6 +186,7 @@ class Store(Cells):
                 entries, previous = parents.pop()
                 if result is HOLE:
                     result = previous
+                inherited = result
 
 
 # The original experiment also calls these as functions with the store first.

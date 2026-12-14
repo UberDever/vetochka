@@ -132,15 +132,18 @@ class Cells:
             pair = Fork(self.close(pair.left, scope), self.close(pair.right, scope))
         return head, pair, tail, body
 
-    def elements(self, ref, env):
+    def elements(self, ref, env, *, capture=False):
+        supplied = False
         while True:
-            ref, env = self.structure(ref, env)
-            if ref == NIL:
+            tree, env = self.structure(ref, env)
+            supplied = supplied or tree != ref
+            if tree == NIL:
                 return
-            pair = self[ref]
+            pair = self[tree]
             if not isinstance(pair, Fork):
                 raise Abort("expected a list")
-            yield pair.left, env
+            item = self.close(pair.left, env) if capture and supplied else pair.left
+            yield item, env
             ref = pair.right
 
     def name_of(self, value, env):
@@ -160,6 +163,15 @@ class Cells:
             raise Abort("invalid UTF-8 name") from None
         return name
 
+    def declaration(self, item, env):
+        # A written slot declares its name. A supplied slot carries the
+        # environment in which the header or clause list was assembled.
+        if not isinstance(self[item], Closure):
+            return self.name_of(item, env)
+        value, scope = self.inspect(item, env, focused=True)
+        self.name_of(value, scope)  # Reject a supplied non-identifier.
+        return Closure(value, scope)
+
     def lambda_fields(self, ref, env):
         if self.tag(ref, env) != b".lambda":
             raise Abort("callee is not a lambda")
@@ -168,9 +180,9 @@ class Cells:
             raise Abort("lambda needs a header and at least one row")
         private, header, *rows = fields
         positions = []
-        for group, site in self.elements(header, env):
-            names = [self.name_of(item, ctx)
-                     for item, ctx in self.elements(group, site)]
+        for group, site in self.elements(header, env, capture=True):
+            names = [self.declaration(item, ctx)
+                     for item, ctx in self.elements(group, site, capture=True)]
             if len(names) not in (1, 2):
                 raise Abort("expected one or two names per position")
             positions.append(names)
