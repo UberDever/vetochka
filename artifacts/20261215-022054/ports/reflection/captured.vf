@@ -1,0 +1,5 @@
+=[
+  i = unique({x}),
+  h = \[z] ~[i,z],
+  a = ~[i,.nine], b = ~[o,h(.one)]
+] [.binder, a, [.binder, b, ~[i,o]]]

@@ -1,0 +1,11 @@
+=[
+  head = \[~[h,t]] h, tail = \[~[h,t]] t,
+  copy = \[~[h,t]] ~[h,t],
+  # Close the result builder before the l declaration can link a hole in x.
+  f = \[x] =[pair = \[v] ~[x,v]] \[~[l,r]] ?[.fork] pair(l),
+  # The second parameter belongs to the inner lambda.
+  probe = f(~), t = tail(probe), slot = head(t), id = head(slot),
+  partial = f(id), duplicate = copy(partial),
+  first = partial(~[.left,.right]),
+  second = duplicate(~[.other,.right])
+] ~[id,~[first,second]]

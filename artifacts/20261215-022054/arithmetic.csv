@@ -1,0 +1,3 @@
+mode,n,variant,pre_cells,run_cells,total_cells,steps,peak_K,cpu_q1_pct,cpu_median_pct,cpu_q3_pct
+arithmetic,,grouped,465,9438,9903,1531,8,0.0,0.0,0.0
+arithmetic,,unary,478,9255,9733,1879,8,-22.7,-20.4,-18.5

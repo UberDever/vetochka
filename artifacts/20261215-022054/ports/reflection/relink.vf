@@ -1,0 +1,12 @@
+=[
+  head = \[~[h,t]] ?[.fork] h,
+  tail = \[~[h,t]] ?[.fork] t,
+  f = \[x,y] ~[x,~[y,z]],
+  p = f(.a),                            # x bound, y linked, z free
+  t1 = tail(p), header = head(t1),
+  rows = tail(t1), row = head(rows),
+  body = tail(row),                     # ~[.a,~[y,z]]
+  q = [.lambda, header, ~[.*,body]],
+  rebuilt = q(.new),                    # ~[.a,~[.new,z]]
+  original = p(.old)                    # ~[.a,~[.old,z]]
+] [body,rebuilt,original]

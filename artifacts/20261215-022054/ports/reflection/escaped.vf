@@ -1,0 +1,15 @@
+=[
+  head = \[~[h,t]] ?[.fork] h,
+  tail = \[~[h,t]] ?[.fork] t,
+  # Save the identifier as data and inspect it after both calls.
+  save = \[~[tag,fields]] ?[.fork] [~[tag,fields]],
+  saveBody = \[~[patterns,body]] ?[.fork] save(body),
+
+  f = \[x,y] y,
+  p = f(.first),                       # y linked in the partial body
+  t1 = tail(p), rows = tail(t1),
+  row = head(rows),
+  saved = saveBody(row),               # [y] with the same identity, now a hole
+  left = p(.left),                     # .left
+  right = p(.right)                    # .right
+] [left,right,saved]

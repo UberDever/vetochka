@@ -1,0 +1,10 @@
+=[
+  head = \[~[h,t]] h, tail = \[~[h,t]] t,
+  copy = \[~[h,t]] ~[h,t],
+  f = \[x,~[l,r]] ?[.*,.fork] ~[x,l],
+  # The second parameter belongs to the inner lambda.
+  probe = f(~), t = tail(probe), slot = head(t), id = head(slot),
+  partial = f(id), duplicate = copy(partial),
+  first = partial(~[.left,.right]),
+  second = duplicate(~[.other,.right])
+] ~[id,~[first,second]]

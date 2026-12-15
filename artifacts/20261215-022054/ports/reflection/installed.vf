@@ -1,0 +1,13 @@
+=[
+  head = \[~[h,t]] h, tail = \[~[h,t]] t,
+  copy = \[~[h,t]] ?[.fork] ~[h,t],
+  make = \[a] ~[.*,a],
+  t1 = tail(make), header = head(t1),
+  row = make(.old),
+  before = tail(row),
+  direct = [.lambda, header, row],
+  rowCopy = copy(row),
+  copied = [.lambda, header, rowCopy],
+  a = direct(.new), b = copied(.new),
+  again = tail(row)
+] [before,a,b,again]

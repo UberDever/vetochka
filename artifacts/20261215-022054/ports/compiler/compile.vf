@@ -1,0 +1,66 @@
+# A source supplies a single form in a list. Bind its seven operators to
+# compilation rules. An operand like call[ref[f], lit[{42}]] is still data.
+\[source] =[
+    head = \[~[h,t]] ?[.fork] h,
+    tail = \[~[h,t]] ?[.fork] t,
+    second = \[xs] =[rest = tail(xs)] head(rest),
+    third = \[xs] =[rest = tail(xs)] second(rest),
+
+    # A scope maps source identifiers to generated stack projections.
+    # A temporary binder changes just the sought key from a fork to a leaf.
+    # A miss in the empty scope has no matching row.
+    empty = \[key] ?[.leaf] ~,
+    extend = \[parent, key] =[entry = ~[key, ~]] \[query] =[
+        probe = \[u] [.binder, entry, query],
+        hit = probe(~),
+        select = \[~[tag,fields]]
+            ?[.leaf] head
+            ?[.fork] =[outer = parent(query)] \[stack] =[rest = tail(stack)] outer(rest)
+    ] select(hit),
+
+    # A compiled form is unary code over the stack of lexical values.
+    literal = \[visit,scope,xs] =[value = head(xs)] \[stack] value,
+    reference = \[visit,scope,xs] =[key = head(xs)] scope(key),
+
+    function = \[visit,scope,xs] =[
+        key = head(xs), expr = second(xs),
+        push = extend(scope), inner = push(key),
+        compile = visit(inner), body = compile(expr),
+        parameter = unique({arg}), header = [parameter]
+    ] \[stack] [.lambda, header, ~[.*, [.$, body, ~[parameter,stack]]]],
+
+    # Lower both sides of a call into distinct ANF clauses. The fresh
+    # parameter belongs to the emitted code. The locals are written slots.
+    application = \[visit,scope,xs] =[
+        lhs = head(xs), rhs = second(xs), compile = visit(scope),
+        callee = compile(lhs), operand = compile(rhs),
+        frame = unique({stack}), header = [frame]
+    ] [.lambda, header, ~[.*,
+        [.binder, ~[f, [.$, callee, frame]], [.binder, ~[a, [.$, operand, frame]], [.$, f, a]]]]],
+
+    binding = \[visit,scope,xs] =[
+        key = head(xs), rhs = second(xs), expr = third(xs),
+        push = extend(scope), inner = push(key),
+        before = visit(scope), after = visit(inner),
+        value = before(rhs), body = after(expr)
+    ] \[stack] =[v = value(stack)] body(~[v,stack]),
+
+    sequence = \[visit,scope,xs] =[
+        lhs = head(xs), rhs = second(xs), compile = visit(scope),
+        first = compile(lhs), last = compile(rhs)
+    ] \[stack] =[unused = first(stack)] last(stack),
+
+    pair = \[visit,scope,xs] =[
+        lhs = head(xs), rhs = second(xs), compile = visit(scope),
+        left = compile(lhs), right = compile(rhs)
+    ] \[stack] =[l = left(stack), r = right(stack)] ~[l,r],
+
+    walk = \[self,scope,~[tag,node]] ?[.*,.*, .fork] =[
+        visit = self(self), handler = head(node), xs = second(node),
+        rule = handler(visit), scoped = rule(scope)
+    ] scoped(xs),
+
+    s1 = source(literal), s2 = s1(reference), s3 = s2(function),
+    s4 = s3(application), s5 = s4(binding), s6 = s5(sequence), forms = s6(pair),
+    expr = head(forms), visit = walk(walk), lower = visit(empty)
+] lower(expr)

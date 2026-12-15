@@ -1,0 +1,75 @@
+# A module pass over a list of inert member[visibility, key](value) terms.
+\[source] =[
+    head = \[~[a,b]] ?[.fork] a,
+    tail = \[~[a,b]] ?[.fork] b,
+    second = \[xs] =[t = tail(xs)] head(t),
+    third = \[xs] =[t = tail(xs)] second(t),
+
+    # A pass returns a pair of the public names and the clauses for lookup.
+    # Inspect the two application nodes without calling either one.
+    read = \[self,~[decl,rest]]
+        ?[.*, .leaf] ~[~,~]
+        ?[.*, .fork] =[
+            recur = self(self),
+            next = recur(rest),
+            inner = second(decl),
+            spec = third(inner),
+            visibility = head(spec),
+            emit = \[flag]
+                ?[.leaf] next
+                ?[.fruit] =[
+                    key = second(spec),
+                    name = second(key),
+                    value = third(decl),
+                    names = head(next),
+                    clauses = tail(next)
+                ] ~[~[name,names], ~[~[key,value],clauses]]
+        ] emit(visibility),
+
+    # Probe one member at a time. Return the pair on a hit and ~ on a miss.
+    find = \[self,key,~[pair,rest]]
+        ?[.*, .*, .leaf] ~
+        ?[.*, .*, .fork] =[
+            other = head(pair),
+            hit = [.binder, ~[other,~], key],
+            select = \[~[tag,fields]]
+                ?[.leaf] pair
+                ?[.fork] self(self,key,rest)
+        ] select(hit),
+
+    # Check all keys without running the values.
+    check = \[self,seen,~[pair,rest]]
+        ?[.*, .*, .leaf] ~
+        ?[.*, .*, .fork] =[
+            key = head(pair),
+            hit = find(find,key,seen),
+            branch = \[~[tag,fields]]
+                ?[.fork] =[name = second(key)] [.duplicate, name]
+                ?[.leaf] self(self,~[pair,seen],rest)
+        ] branch(hit),
+
+    table = read(read,source),
+    names = head(table),
+    clauses = tail(table),
+    diagnostic = check(check,~,clauses),
+
+    publish = \[~[tag,info]]
+        ?[.fork] diagnostic
+        ?[.leaf] \[~[key,path]]
+            ?[.leaf] names
+            ?[.fork] =[
+                select = \[~[t,f]]
+                    ?[.fork] =[
+                        member = find(find,key,clauses),
+                        found = \[~[k,v]]
+                            ?[.leaf] =[name = second(key)] [.missing, name]
+                            ?[.fork] =[
+                                value = tail(member),
+                                follow = \[~[step,rest]]
+                                    ?[.leaf] value
+                                    ?[.fork] value(path)
+                            ] follow(path)
+                    ] found(member)
+                    ?[.*] [.selector, key]
+            ] select(key)
+] publish(diagnostic)

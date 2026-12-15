@@ -1,0 +1,10 @@
+# Enter a freshly built clause or a clause captured before f was supplied.
+\[flag] =[
+    f = unique({f}), x = unique({x}), t = unique({t}),
+    identity = [.lambda, [x], ~[.*, x]],
+    suffix = ~[t,[.$,f,{42}]],
+    select = \[mode]
+        ?[.leaf] ~[t,[.$,f,{42}]]
+        ?[.fruit] suffix,
+    second = select(flag)
+] [.binder, ~[f,identity], [.binder, second, t]]
