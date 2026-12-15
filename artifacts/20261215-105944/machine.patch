@@ -1,0 +1,72 @@
+--- a/unary.py
++++ b/unary.py
+@@ -10,9 +10,19 @@
+     from vf import display, syntax, trace
+     from cells import APPLICATIONS, LAMBDA, CLOSURE, NIL, Abort, Lambda, Closure, Fork, kind
+-    from cesk import HOLE, State, Store
+-    from packed import PackedStore
++    from cesk import HOLE, State, Store as Ordinary
++    from packed import PackedStore as Packed
+ finally:
+     sys.path.pop(0)
+
++from layers import Layers
++
++
++class Store(Layers, Ordinary):
++    pass
++
++
++class PackedStore(Layers, Packed):
++    pass
++
+
+ def binder(s, tree, site):
+@@ -47,5 +57,4 @@
+     header, *rows = fields
+     keys = position(s, header, site)
+-    declarations = [s.record(b".declare", key) for key in keys]
+     cases = []
+     for row in rows:
+@@ -62,11 +71,11 @@
+         # The reference kind lets us keep the body unread.
+         if kind(body) == LAMBDA:
+-            parent = body
++            parent = s[body].env
+         elif kind(body) == CLOSURE or env != site:
+-            parent = s.extract(body, env)
+-            body = s[parent].value
++            captured = s[s.extract(body, env)]
++            parent, body = captured.env, captured.value
+         else:
+-            parent = s.close(tree, site)
+-        scope = s.seq(s.record(b".extend", parent), *declarations)
++            parent = site
++        scope = s.reserve(parent, keys)
+         saved = s.put(Closure(body, scope))
+         cases.append(s.put(Fork(s.close(pair.left, env), saved)))
+@@ -101,6 +110,5 @@
+                 continue
+         saved = s[row.right]
+-        bindings = [s.record(b".bind", i, v) for i, v in zip(keys, targets)]
+-        env = s.seq(*s.items(saved.env), *bindings)
++        env = s.supply(saved.env, keys, targets)
+         return State(s.put(Closure(saved.value, env)), cell.env, s, k)
+     raise Abort("no matching row")
+@@ -116,5 +124,5 @@
+         clause, env, body = binder(s, tree, site)
+         key = s.declaration(clause.left, env)
+-        prefix = s.seq(s.record(b".extend", frame), s.record(b".bind", key, value))
++        prefix = s.local(site, [(key, value)])
+         return State(body, prefix, s, k)
+     if tag not in APPLICATIONS:
+@@ -176,7 +184,7 @@
+     if "unique" in free and "unique" not in imports:
+         imports["unique"] = s.close(s.record(b".intrinsic", s.put(b".unique")), NIL)
+-    entries = [s.record(b".bind", s.identity(free[name], NIL), value)
++    entries = [(s.identity(free[name], NIL), value)
+                for name, value in imports.items() if name in free]
+     if entries:
+-        env = s.seq(*s.items(env), *entries)
++        env = s.local(env, entries)
+     return State(tree, env, s)

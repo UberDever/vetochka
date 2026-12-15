@@ -1,0 +1,5 @@
+[.binder, ~[e, [.lambda,[m],~[.*, [.$,[.lambda,[x],~[.*,m]],.a]]]],
+  [.binder, ~[u, [.$,e,~[x,.b]]],
+    [.binder, ~[f, [.$,e,[.lambda,[p],~[.*,x]]]],
+      [.binder, ~[v, [.$,f,~]],
+        ~[u,v]]]]]

@@ -1,0 +1,7 @@
+[.binder, ~[u, [.intrinsic,.under]],
+  [.binder, ~[e, [~[x,y]]],
+    [.binder, ~[f, [~[y,.b]]],
+      [.binder, ~[a, [.$,u,~[e,[.$,u,~[f,x]]]]],
+        [.binder, ~[b, [.$,u,~[f,[.$,u,~[e,x]]]]],
+          [.binder, ~[c, [.$,u,~[~[~[x,y],f],x]]],
+            ~[a,~[b,c]]]]]]]]
