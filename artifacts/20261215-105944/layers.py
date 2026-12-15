@@ -1,19 +1,35 @@
 """Private environment for the unary v0 experiment. No changes to cell kinds.
 
   environment   ~  |  ~[parent_env, block]
-  block         ~  |  [.call, slot, ...]  |  [.local, slot, ...]
+  block         ~  |  [slot, ...]                      (Uniform)
+                ~  |  [.call, slot, ...]  |  [.local, slot, ...]  (earlier variants)
   slot          [identity]  |  [identity, value_ref]
 
 The empty block projects an extracted environment. Slots are private: [i]
 denotes a missing target. [i,~] contains a supplied leaf.
 """
-from cells import Abort, Closure, Fork, LAMBDA, CLOSURE, NIL, kind
+from dataclasses import dataclass
+
+from cells import Abort, Closure, Fork, LAMBDA, CLOSURE, NIL, Ref, kind
 from cesk import HOLE, LINKED
 
 CALL, LOCAL = b".call", b".local"
 
 
+@dataclass(slots=True)
+class _BlockRef:
+    ref: Ref
+    projected: bool
+
+
 class Layers:
+    def __init__(self):
+        super().__init__()
+        # Scratch space shared by reads on this store. Only indices below
+        # _top are live. Reuse the slots when the next read walks a parent.
+        self._blocks: list[_BlockRef] = []
+        self._top = 0
+
     def pack(self, mode, slots):
         return self.record(mode, *slots)
 
@@ -63,16 +79,45 @@ class Layers:
         return HOLE
 
     def lookup(self, env, identity, later=None):
-        # Oldest visible slot wins. Project only after preceding layers
-        # have settled their conflicts. Newer layers can fill a resulting hole.
-        path = []
+        """Standalone lookup. Copy out pending refs only if explicitly requested."""
+        base = self._top
+        try:
+            result = self._lookup(env, identity)
+            if later is not None:
+                for i in range(base, self._top):
+                    entry = self._blocks[i]
+                    if entry.ref != NIL:
+                        later.append((entry.ref, entry.projected))
+            return result
+        finally:
+            self._top = base
+
+    def _lookup(self, env, identity):
+        if env == NIL:
+            return HOLE
+        # The parent path doubles as the pending stack. Each lookup marks
+        # extraction boundaries independently, even along an alias chain.
+        base = self._top
+        projected = False
         while env:
             pair = self[env]
-            path.append(pair.right)
+            if self._top == len(self._blocks):
+                self._blocks.append(_BlockRef(pair.right, projected))
+            else:
+                entry = self._blocks[self._top]
+                entry.ref = pair.right
+                entry.projected = projected
+            self._top += 1
+            if pair.right == NIL:
+                projected = True
             env = pair.left
+
+        # Oldest visible slot wins. Project only after preceding layers
+        # have settled their conflicts. Newer layers can fill a resulting hole.
         result = HOLE
-        for n in range(len(path) - 1, -1, -1):
-            block = path[n]
+        keep = base
+        for n in range(self._top - 1, base - 1, -1):
+            block = self._blocks[n].ref
             if block == NIL:
                 if result is LINKED:
                     result = HOLE
@@ -80,62 +125,71 @@ class Layers:
                     result = self.extract(result, NIL)
             elif result is HOLE:
                 result = self.slot(block, identity)
-                if result is not HOLE:
-                    source = n
+                if result is not HOLE and result is not LINKED:
+                    keep = n
 
-        # A binding's own layer cannot capture its operand. Save only
-        # intervening layers, in the order needed by inspect's retry stack.
-        if later is not None and result not in (HOLE, LINKED):
-            projected = False
-            for block in path[:source]:
-                if block == NIL:
-                    projected = True
-                else:
-                    later.append((block, projected))
+        # Discard the supplying block and its parents. A hole or link
+        # contributes nothing to the enclosing read.
+        self._top = keep
         return result
+
+    def _pending(self, base):
+        while self._top > base:
+            self._top -= 1
+            entry = self._blocks[self._top]
+            if entry.ref != NIL:
+                yield entry
 
     def attach(self, env, block, projected):
         if not projected:
             return self.put(Fork(env, block))
-        # Extraction removes reservations and the call's power to link
-        # inside a returned fork. A spliced clause still needs its values.
+        # A spliced clause keeps values across extraction, but loses reservations.
         pairs = (self[s] for s in self.slots(block))
         return self.local(env, ((p.left, self[p.right].left) for p in pairs if p.right))
 
     def inspect(self, value, env, *, follow=True, focused=False, splice=False):
-        later = []
-        while True:
-            cell = self[value]
-            if focused and kind(value) == LAMBDA:
-                return value, NIL
-            if isinstance(cell, Closure):
-                value, env = cell.value, cell.env
-                continue
-            if not follow:
-                return value, env
-            tag = self.tag(value, env)
-            if tag != b".id":
-                if isinstance(cell, Fork) and (splice or (focused and tag != b".lambda")):
-                    for block, projected in reversed(later):
-                        if splice or (not projected and self.propagates(block)):
-                            env = self.attach(env, block, projected)
-                return value, env
+        # Reading a tag or identifier field can start a nested inspection.
+        base = self._top
+        try:
+            while True:
+                cell = self[value]
+                if focused and kind(value) == LAMBDA:
+                    return value, NIL
+                if isinstance(cell, Closure):
+                    value, env = cell.value, cell.env
+                    continue
+                if not follow:
+                    return value, env
+                tag = self.tag(value, env)
+                if tag != b".id":
+                    carry = splice or (focused and tag != b".lambda")
+                    if carry and self._top > base and isinstance(cell, Fork):
+                        for entry in self._pending(base):
+                            block, projected = entry.ref, entry.projected
+                            if splice or (not projected and self.propagates(block)):
+                                env = self.attach(env, block, projected)
+                    return value, env
 
-            key = self.identity(value, env)
-            target = self.lookup(env, key, later)
-            while target is HOLE and later:
-                block, projected = later.pop()
-                target = self.slot(block, key)
-                if target is LINKED:
-                    if projected:
-                        target = HOLE
-                    else:
-                        env = self.attach(env, block, False)
-            if target is LINKED and focused:
-                raise Abort(f"unbound identifier {self.issued[key].decode()}")
-            if target in (HOLE, LINKED):
-                return value, env
-            value = target
+                key = self.identity(value, env)
+                target = self._lookup(env, key)
+                if target is HOLE and self._top > base:
+                    for entry in self._pending(base):
+                        block, projected = entry.ref, entry.projected
+                        target = self.slot(block, key)
+                        if target is LINKED:
+                            if projected:
+                                target = HOLE
+                                continue
+                            env = self.attach(env, block, False)
+                        if target is not HOLE:
+                            break
+                if target is LINKED and focused:
+                    raise Abort(f"unbound identifier {self.issued[key].decode()}")
+                if target in (HOLE, LINKED):
+                    return value, env
+                value = target
+        finally:
+            self._top = base
 
 
 class Deferred(Layers):
@@ -148,7 +202,7 @@ class Deferred(Layers):
 
 
 class Uniform(Layers):
-    """Semantic alternative. A binder can also fill holes inside a returned pair."""
+    """Calls and binders can both fill holes inside a returned pair."""
     def pack(self, mode, slots):
         return self.seq(*slots)
 

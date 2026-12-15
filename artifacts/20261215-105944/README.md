@@ -2,7 +2,18 @@
 
 **Keep three answers to lookup. Store no state on the identifier.** One private slot format suffices for both declaration and binding. A binding can exist as data before its body exists.
 
-This experiment runs alongside the [unary machine](../20261215-102046/machine.md). The runtime draft stays unchanged. In these v0 trees, repeated `x` means the *same issued identity* `ix`. Spelling alone never links two occurrences.
+The [current machine](../20261215-124553/machine.md) uses Uniform. The comparisons below use the [earlier machine](../20261215-102046/machine.md) as the baseline. In these v0 trees, repeated `x` means the *same issued identity* `ix`. Spelling alone never links two occurrences.
+
+## Run Uniform
+
+```sh
+python3 -B check.py --uniform '[.binder,~[f,[.lambda,[p],~[.*,[.binder,~[y,.b],p]]]],[.$,f,~[y,.z]]]'
+# ~[.b, .z]
+```
+
+In [step 8](../20261215-124553/machine.md#inside-step-8), lookup finds `p` in `E3`. Only the block from `E4` remains pending. Popping it attaches `y` to the pair's saved environment. The original pair still reads `~[y,.z]`.
+
+The [reader](layers.py) reuses the parent path as a stack of block references with an extraction flag. Each read restores its starting depth, even on abort. Each store keeps enough space for its deepest read so far. The stack is independent of `K`.
 
 ## What can a program tell apart?
 

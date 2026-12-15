@@ -66,12 +66,16 @@ def run(folder, *args, quiet=False):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--full", action="store_true", help="also rerun the previous suites")
-    cli.add_argument("--expr", help="evaluate a tree on the extended machine instead")
+    expr = cli.add_mutually_exclusive_group()
+    expr.add_argument("--expr", help="evaluate a tree on the extended machine instead")
+    expr.add_argument("--uniform", help="evaluate a tree on the uniform machine instead")
     options = cli.parse_args()
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         ref, compact, late, uniform, extended = setup(root)
-        if options.expr:
+        if options.uniform is not None:
+            run(uniform, "unary.py", options.uniform)
+        elif options.expr is not None:
             run(extended, "unary.py", options.expr)
         else:
             # Load the patched baseline and each variant in one process for

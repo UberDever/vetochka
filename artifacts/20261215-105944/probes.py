@@ -9,6 +9,7 @@ sys.path[:0] = ["extended", "original"]
 from original import unary as ref
 from compact import unary as slim
 from extended import unary as ext
+from cells import Fork
 from cesk import HOLE, LINKED
 from layers import CALL, Deferred, LOCAL, Uniform
 
@@ -46,6 +47,83 @@ U = "[.intrinsic,.under]"
 
 
 class Probes(unittest.TestCase):
+    def test_uniform_lookup_stack(self):
+        # Step 8 of the machine trace. Reading the head of the pair also
+        # looks up y. That nested read must leave the outer y block alone.
+        for packed in (False, True):
+            _, vm, cls = variants(packed)[-1]
+            s = cls()
+            src = "[.binder,~[f,[.lambda,[p],~[.*,[.binder,~[y,.b],p]]]],[.$,f,~[y,.z]]]"
+            states = []
+            answer = vm.run(vm.inject(src, s), states.append)
+            self.assertEqual(len(states), 8)
+            self.assertEqual(vm.display(s, answer), "~[.b, .z]")
+            last = states[-1]
+            self.assertEqual(last.k, ())
+            pending = []
+            saved = s.lookup(last.e, s.identity(last.c, last.e), pending)
+            self.assertEqual(pending, [(s[last.e].right, False)])
+            self.assertEqual(vm.display(s, saved), "~[y, .z]")
+            self.assertEqual(s[answer].value, s[saved].value)
+            view = s[s[answer].env].left
+            self.assertEqual(s[view], Fork(s[saved].env, s[last.e].right))
+            self.assertEqual(s._top, 0)
+
+    def test_lookup_reuse_after_abort(self):
+        for packed in (False, True):
+            _, _, cls = variants(packed)[-1]
+            s = cls()
+            p, x = s.issue(b"p"), s.issue(b"x")
+            ip, ix = s.identity(p, 0), s.identity(x, 0)
+            linked = s.close(x, s.reserve(0, [ix]))
+            env = s.local(0, [(ip, linked)])
+            for _ in range(32):
+                env = s.local(env, [(ix, 0)])
+            with self.assertRaisesRegex(ref.Abort, "unbound identifier x"):
+                s.inspect(p, env, focused=True)
+            self.assertEqual(s._top, 0)
+            self.assertEqual(s.inspect(x, 0, focused=True), (x, 0))
+            slots = tuple(s._blocks)
+            self.assertGreaterEqual(len(slots), 33)
+            self.assertEqual(s.lookup(env, ip), linked)
+            self.assertEqual(s.inspect(p, env), (x, s[linked].env))
+            self.assertEqual(len(s._blocks), len(slots))
+            for old, current in zip(slots, s._blocks):
+                self.assertIs(old, current)
+            self.assertEqual(s._top, 0)
+
+    def test_alias_retry_order(self):
+        for packed in (False, True):
+            _, _, cls = variants(packed)[-1]
+            s = cls()
+            p, x = s.issue(b"p"), s.issue(b"x")
+            ip, ix = s.identity(p, 0), s.identity(x, 0)
+            env = s.local(0, [(ip, s.close(x, 0))])
+            # The first block after p wins. Reference zero is a value.
+            env = s.local(env, [(ix, 0)])
+            env = s.local(env, [(ix, s.put(b".later"))])
+            self.assertEqual(s.inspect(p, env, focused=True), (0, 0))
+            self.assertEqual(s._top, 0)
+
+    def test_intervening_blocks_across_extraction(self):
+        for packed in (False, True):
+            _, _, cls = variants(packed)[-1]
+            s = cls()
+            p, y = s.issue(b"p"), s.issue(b"y")
+            ip, iy = s.identity(p, 0), s.identity(y, 0)
+            pair = s.put(Fork(y, s.put(b".z")))
+            old, new = s.close(s.put(b".old"), 0), s.close(s.put(b".new"), 0)
+            env = s.local(0, [(ip, s.close(pair, 0))])
+            env = s.local(env, [(iy, old)])
+            env = s[s.extract(pair, env)].env
+            env = s.local(env, [(iy, new)])
+            # Only a supplied clause keeps the older, extracted binding.
+            for mode, expected in (({"focused": True}, new), ({"splice": True}, old)):
+                raw, site = s.inspect(p, env, **mode)
+                self.assertEqual(raw, pair)
+                self.assertEqual(s.lookup(site, iy), expected)
+            self.assertEqual(s.inspect(p, env), (pair, 0))
+
     def check_cases(self, vm, cls, cases):
         for src, expected in cases:
             with self.subTest(machine=vm.__name__, store=cls.__name__, source=src):
