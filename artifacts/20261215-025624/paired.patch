@@ -1,0 +1,29 @@
+--- a/lower.py
++++ b/lower.py
+@@ -11,3 +11,4 @@
+     rows = [s.put(Fork(s.put(pattern), body)) for pattern, body in cases]
+-    return s.record(b".lambda", s.seq(*group), *rows)
++    pair = Fork(group[0], group[1] if len(group) == 2 else NIL)
++    return s.record(b".lambda", s.put(pair), *rows)
+
+--- a/unary.py
++++ b/unary.py
+@@ -29,5 +29,10 @@
+ def position(s, header, site):
+-    keys = [s.declaration(i, e) for i, e in s.elements(header, site)]
+-    if len(keys) not in (1, 2):
+-        raise Abort("expected one name or a split parameter")
++    raw, env = s.structure(header, site)
++    pair = s[raw]
++    if not isinstance(pair, Fork):
++        raise Abort("expected parameter pair")
++    keys = [s.declaration(pair.left, env)]
++    right, ctx = s.inspect(pair.right, env, focused=True)
++    if right != NIL:
++        keys.append(s.identity(right, ctx))
+     if len(keys) == 2 and keys[0] == keys[1]:
+@@ -129,2 +134,4 @@
+     if tag in APPLICATIONS:
++        if sum(1 for _ in s.elements(cell.right, e)) != 2:
++            raise Abort("expected just a callee and an operand")
+         callee, _ = s.application(c, e)
