@@ -1,0 +1,55 @@
+--- a/unary.py
++++ b/unary.py
+@@ -84,9 +84,11 @@
+
+-def apply(s, fn, operand, k):
++def apply(s, callee, operand, caller, k):
++    fn, site = s.inspect(callee, caller, focused=True)
++    if kind(fn) != LAMBDA and s.tag(fn, site) == b".lambda":
++        fn = evaluate(s, fn, site)
+     cell = s[fn]
+     if not isinstance(cell, Lambda):
+-        raw, site = s.inspect(fn, NIL, follow=False)
+-        if s.tag(raw, site) != b".intrinsic":
++        if s.tag(fn, site) != b".intrinsic":
+             raise Abort("callee is not a lambda")
+-        fields = s.fields(raw, site)
++        fields = s.fields(fn, site)
+         if len(fields) != 1 or s[s.inspect(fields[0], site)[0]] != b".unique":
+@@ -112,3 +114,5 @@
+         env = s.supply(saved.env, keys, targets)
+-        return State(s.put(Closure(saved.value, env)), cell.env, s, k)
++        case = Closure(saved.value, env)
++        s.put(case)
++        return State(case.value, case.env, s, k)
+     raise Abort("no matching row")
+@@ -121,12 +125,7 @@
+     tree, site = s.inspect(frame, NIL, follow=False)
+-    tag = s.tag(tree, site)
+-    if tag == b".binder":
+-        clause, env, body = binder(s, tree, site)
+-        key = s.declaration(clause.left, env)
+-        prefix = s.local(site, [(key, value)])
+-        return State(body, prefix, s, k)
+-    if tag not in APPLICATIONS:
++    if s.tag(tree, site) != b".binder":
+         raise Abort("invalid continuation")
+-    _, arg = s.fields(tree, site)
+-    return apply(s, value, s.close(arg, site), k)
++    clause, env, body = binder(s, tree, site)
++    key = s.declaration(clause.left, env)
++    return State(body, s.local(site, [(key, value)]), s, k)
+
+@@ -144,4 +143,4 @@
+             raise Abort("expected just a callee and an operand")
+-        callee, _ = s.application(c, e)
+-        return NIL, State(callee, e, s, (s.close(c, e), *k))
++        callee, arg = s.application(c, e)
++        return NIL, apply(s, callee, s.close(arg, e), e, k)
+     if tag == b".binder":
+--- a/test_unary.py
++++ b/test_unary.py
+@@ -127,2 +127,2 @@
+             u.run(u.inject(r"(\[self] self(self))(\[self] self(self))"), trace.append, limit=120)
+-        self.assertEqual(max(len(st.k) for st in trace), 1)
++        self.assertEqual(max(len(st.k) for st in trace), 0)
