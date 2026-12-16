@@ -40,32 +40,34 @@ identifiers (7-9) without executing the field.
 Keep an existing closure or lambda. Reuse an identical closure if available.
 
 **2. Install and decompose.** Crossing a closure installs its saved
-environment. At control, continue with its contents. During a read, the
-installation lasts for that path. At a fork, start **both** children
-in the environment where you reached the fork. A child's own closure
-takes over on that path alone. When rebuilding a fork, close each
-relocated child where you found it (1). This applies to tags, list
-tails, declarations, cases and triage. Leave unused children unread.
+environment. At control, continue with its contents. During a read,
+both children start in the environment where you reached the fork.
+Crossing a closure on one path leaves its sibling alone. Reuse unchanged
+children. When moving a subtree to another environment, retain its
+original environment once at the subtree root (1).
 
 **3. Extend.** `E2[E1|x=V]` adds a block to parent `E1`. Its representation
 is `~[E1,[[ix,V]]]`. A reservation `x=x` uses `[ix]`. A supplied leaf uses
 `[ix,~]`. An empty block `E2[E1|]` marks extraction. Compare issued
 identities throughout. Leave the parent intact.
 
-**4. Evaluate a lambda tree.** Resolve the parameter to one or two
-distinct identifiers. Decompose each case (2) and validate its pattern.
-Leave the body unread. If the body is a closure or the case came from
-another environment, extract the body first (10). Extend the body's
-own environment with parameter reservations. Make a fresh case closure
-over the underlying body in this environment. Rebuild the case (2)
-with that closure on the right. The result is a `Lambda` holding the
-rebuilt tree and the definition environment.
+**4. Evaluate a lambda tree.** A `Lambda` saves the definition
+environment once for the whole tree. The tag, metadata, `.term`,
+parameter and cases inherit it by rule 2. Resolve one or two distinct
+parameter identities and validate every pattern. Leave the bodies unread.
+
+Only the bodies gain parameter reservations. For each case, keep the
+pattern and replace the body with a closure. Its parent environment is
+the body's own. For a closed body or a case from another environment,
+take the extracted view first (10). Extend the parent with the
+reservations (3) and close the underlying body there.
 
 **5. Apply.** Close the operand at its site. Read the callee in place
-(2, 7-9). For an intrinsic see below. Use a lambda directly or evaluate
-a lambda tree (4). Pick the first matching case. Inspect the operand only
-for a split or a shape test. Copy the case closure, replacing its
-reservation block with the supplied slots and keeping its parent.
+(2, 7-9). For an intrinsic see below. Evaluate a lambda tree if needed
+(4). Read the lambda in its definition environment. Pick the first
+matching case. Inspect the operand only for a split or a shape test.
+Copy the case closure, replacing its reservation block with the supplied
+slots and keeping its parent.
 Enter the copy (2) in this step with `K` unchanged. Abort if the callee
 resolves to an application or binder.
 
@@ -73,7 +75,6 @@ resolves to an application or binder.
 side in the clause's environment. When a value returns, pop the binder.
 Resolve the declaration in the clause's environment. Extend the saved
 **binder** environment with that binding and select the body there.
-Entering the popped binder again would restart its right-hand side.
 
 **7. Look up.** Start with a hole. Walk to `0`, pushing blocks onto `P`.
 Read this stretch oldest first. Accept a matching slot only while the
@@ -126,33 +127,32 @@ Numbered lines start steps. `P` is empty between steps. Comments cite rules.
 2  >0,  >L       K=[C0]   # 11,4,2,3,1  prepare the case
    E1[0|p=p]
    C1[E1]{B}
-   C2[0]{.*}
-   F = Lambda[0]{[.lambda,[p],~[C2,C1]]}
+   F = Lambda[0]{[.lambda,[p],~[.*,C1]]}
    E2[0|f=F]              # 11,6,3  pop C0 and bind f
 
 3  >E2, f >$ R   K=[]     # 5,1  save R at its site
-   C3[E2]{R}
+   C2[E2]{R}
    P=[[f=F]] -> []        # 7,8  f supplies F
-   E3[0|p=C3]             # 5,3  .* matches, replace E1's block
-   C4[E3]{B}              # 2  enter C4, leave C1 intact
+   E3[0|p=C2]             # 5,3  .* matches, replace E1's block
+   C3[E3]{B}              # 2  enter C3, leave C1 intact
 
-4  >E3, >B       K=[]     # 6,1  reuse C4 and select .b
+4  >E3, >B       K=[]     # 6,1  reuse C3 and select .b
 
-5  >E3, >.b      K=[C4]   # 11,1  close .b
-   C5[E3]{.b}
-   E4[E3|y=C5]            # 6,3  pop C4 and bind y
+5  >E3, >.b      K=[C3]   # 11,1  close .b
+   C4[E3]{.b}
+   E4[E3|y=C4]            # 6,3  pop C3 and bind y
 
 6  >E4, >p       K=[]     # 11,7  climb E4 -> E3 -> 0
-   P=[[y=C5],[p=C3]]
-   P=[[y=C5]]             # 8  p supplies C3
-   >E2, C3[E2]{>R}        # 2  cross C3 with y still pending
-   E5[E2|y=C5]            # 9,3  pop y and attach it to E2
-   C6[E5]{R}    P=[]      # 10,1  close at E5
+   P=[[y=C4],[p=C2]]
+   P=[[y=C4]]             # 8  p supplies C2
+   >E2, C2[E2]{>R}        # 2  cross C2 with y still pending
+   E5[E2|y=C4]            # 9,3  pop y and attach it to E2
+   C5[E5]{R}    P=[]      # 10,1  close at E5
    E6[E5|]                # 10,3  extract
-   C7[E6]{R}              # 11  K is empty, return C7
+   C6[E6]{R}              # 11  K is empty, return C6
 ```
 
-The same `R` reads as `~[y,.z]` through `C3` and `~[.b,.z]` through `C7`.
+The same `R` reads as `~[y,.z]` through `C2` and `~[.b,.z]` through `C6`.
 
 ## Two paths through a fork
 
@@ -164,6 +164,9 @@ E1[0|x=.a]   E2[0|x=.b]   E3[0|x=.c]
 Triage reaches the fork in `E2`. Only the left path crosses `C2`, so it
 reads `.c` in `E3`. The right reads `.b` in `E2`. A case splits the same
 way. Only its body receives the parameter reservations.
+
+In `~[.lambda,t]` the tail `t` can itself supply `[[p],~[.*,B]]`.
+If `t` is closed, its environment applies to that entire list.
 
 ## Why keep a later binding?
 

@@ -1,8 +1,70 @@
---- a/unary.py
-+++ b/unary.py
-@@ -84,9 +84,11 @@
+--- a/20261213-175805/cells.py
++++ b/20261213-175805/cells.py
+@@ -107,15 +107,19 @@
+
+-    def split(self, ref, env=NIL):
+-        """Keep the original head when constructing a partial or binder suffix."""
++    def layout(self, ref, env):
++        """Keep each list cell's environment until we know what will move."""
+         pair = self[ref]
+-        record = [pair.left]
+-        for field, site in self.elements(pair.right, env):
+-            record.append(field if site == env else self.close(field, site))
+-        # A marker candidate can be a case row. Read its head without
+-        # probing its right child, which is an unevaluated body.
++        record = [(pair.left, env), *self.elements(pair.right, env)]
+         for i in range(3, len(record), 2):
+-            marker, _ = self.inspect(record[i], env)
++            marker, _ = self.inspect(*record[i])
+             if self[marker] == b".term":
+-                return record[:i + 1], record[i + 1:]
+-        return record[:1], record[1:]
++                return record, i + 1
++        return record, 1
++
++    def relocate(self, ref, source, dest):
++        return ref if source == dest else self.close(ref, source)
++
++    def split(self, ref, env=NIL):
++        record, start = self.layout(ref, env)
++        fields = [self.relocate(field, site, env) for field, site in record]
++        return fields[:start], fields[start:]
+
+--- a/uniform/unary.py
++++ b/uniform/unary.py
+@@ -53,10 +53,9 @@
+ def evaluate(s, tree, site):
+-    head, fields = s.split(tree, site)
+-    if len(fields) < 2:
++    record, param = s.layout(tree, site)
++    if len(record) < param + 2:
+         raise Abort("missing parameter or case")
+-    header, *rows = fields
+-    keys = position(s, header, site)
+-    cases = []
+-    for row in rows:
+-        arm, env = s.inspect(row, site)
++    keys = position(s, *record[param])
++    for i in range(param + 1, len(record)):
++        row, row_site = record[i]
++        arm, env = s.inspect(row, row_site)
+         pair = s[arm]
+@@ -80,13 +79,22 @@
+         saved = s.put(Closure(body, scope))
+-        cases.append(s.put(Fork(s.close(pair.left, env), saved)))
+-    return s.put(Lambda(s.seq(*head, header, *cases), site))
++        case = s.put(Fork(pair.left, saved))
++        record[i] = s.relocate(case, env, row_site), row_site
+
++    # Preserve a captured list tail as a unit. Local fields inherit the lambda.
++    tail, child_site = NIL, record[-1][1]
++    for field, here in reversed(record):
++        tail = s.put(Fork(field, s.relocate(tail, child_site, here)))
++        child_site = here
++    return s.put(Lambda(tail, site))
 
 -def apply(s, fn, operand, k):
++
 +def apply(s, callee, operand, caller, k):
 +    fn, site = s.inspect(callee, caller, focused=True)
 +    if kind(fn) != LAMBDA and s.tag(fn, site) == b".lambda":
@@ -16,14 +78,31 @@
 -        fields = s.fields(raw, site)
 +        fields = s.fields(fn, site)
          if len(fields) != 1 or s[s.inspect(fields[0], site)[0]] != b".unique":
-@@ -112,3 +114,5 @@
+@@ -96,4 +104,4 @@
+
+-    header, *cases = s.fields(cell.value, cell.env)
+-    keys = position(s, header, cell.env)
++    record, param = s.layout(cell.value, cell.env)
++    keys = position(s, *record[param])
+     shape = None
+@@ -102,5 +110,6 @@
+         shape, targets = s.shape(operand)
+-    for case in cases:
+-        row = s[case]
+-        pattern = s[s.inspect(row.left, cell.env)[0]]
++    for case, here in record[param + 1:]:
++        arm, env = s.inspect(case, here, follow=False)
++        row = s[arm]
++        pattern = s[s.inspect(row.left, env)[0]]
+         if pattern != b".*":
+@@ -112,3 +121,5 @@
          env = s.supply(saved.env, keys, targets)
 -        return State(s.put(Closure(saved.value, env)), cell.env, s, k)
 +        case = Closure(saved.value, env)
 +        s.put(case)
 +        return State(case.value, case.env, s, k)
      raise Abort("no matching row")
-@@ -121,12 +125,7 @@
+@@ -121,12 +132,7 @@
      tree, site = s.inspect(frame, NIL, follow=False)
 -    tag = s.tag(tree, site)
 -    if tag == b".binder":
@@ -40,15 +119,15 @@
 +    key = s.declaration(clause.left, env)
 +    return State(body, s.local(site, [(key, value)]), s, k)
 
-@@ -144,4 +143,4 @@
+@@ -144,4 +150,4 @@
              raise Abort("expected just a callee and an operand")
 -        callee, _ = s.application(c, e)
 -        return NIL, State(callee, e, s, (s.close(c, e), *k))
 +        callee, arg = s.application(c, e)
 +        return NIL, apply(s, callee, s.close(arg, e), e, k)
      if tag == b".binder":
---- a/test_unary.py
-+++ b/test_unary.py
+--- a/uniform/test_unary.py
++++ b/uniform/test_unary.py
 @@ -127,2 +127,2 @@
              u.run(u.inject(r"(\[self] self(self))(\[self] self(self))"), trace.append, limit=120)
 -        self.assertEqual(max(len(st.k) for st in trace), 1)

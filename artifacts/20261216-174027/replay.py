@@ -29,6 +29,9 @@ def trace(u, s):
     assert s[call.e].left == s[bind.e].left == 0 and s[result.e].left == bind.e
     fn = s.lookup(call.e, s.identity(f, 0))
     assert isinstance(s[fn], u.Lambda)
+    prepared_param, prepared_row = s.fields(s[fn].value, s[fn].env)
+    assert prepared_param == param and s[prepared_row].left == s[row].left
+    assert u.Closure(s[row].left, 0) not in s.refs
     original = s.lookup(bind.e, s.identity(p, 0))
     assert s[original] == u.Closure(pair, call.e)
     assert s[answer].value == pair
@@ -65,6 +68,56 @@ def paths(u, s):
     print(type(s).__name__, "fork children .c and .b, supplied case .c")
 
 
+def lambda_fields(u, s):
+    def bind(*entries):
+        return s.local(0, [(s.identity(x, 0), s.close(v, 0)) for x, v in entries])
+
+    def call(fn, arg):
+        return u.display(s, u.run(u.State(s.record(b".$", fn, arg), 0, s)))
+
+    tag, key, value, end, header, pat, p, tail = (
+        s.issue(name) for name in (b"tag", b"key", b"value", b"end", b"h", b"pat", b"p", b"tail"))
+    scope = bind((tag, s.put(b".lambda")), (key, s.put(b".source-id")),
+                 (value, s.put(b"source")), (end, s.put(b".term")),
+                 (header, s.seq(p)), (pat, s.put(b".fruit")))
+    row = s.put(u.Fork(pat, p))
+    other = s.put(u.Fork(s.put(b".*"), s.put(b".other")))
+    fields = [tag, key, value, end, header, row, other]
+    tree = s.seq(*fields)
+    fn = u.run(u.State(tree, scope, s))
+    assert s[fn].env == scope
+    rebuilt = list(s.items(s[fn].value))
+    assert rebuilt[:5] == fields[:5]
+    for old, new in zip(fields[5:], rebuilt[5:]):
+        assert s[new].left == s[old].left, "a local pattern acquired a closure"
+        assert s[s[new].right].value == s[old].right
+    assert call(fn, s.put(b".ok")) == ".ok" and call(fn, 0) == ".other"
+
+    # A computed suffix owns the whole list from the metadata key onwards.
+    # The outer bindings would invalidate the header and change the selected row.
+    suffix = s.close(s.seq(*fields[1:]), scope)
+    outer = bind((tag, s.put(b".lambda")), (tail, suffix),
+                 (header, s.put(b".wrong")), (pat, s.put(b".leaf")))
+    fn = u.run(u.State(s.put(u.Fork(tag, tail)), outer, s))
+    assert s[fn].env == outer and s[s[fn].value].left == tag
+    saved = s[s[s[fn].value].right]
+    assert isinstance(saved, u.Closure) and saved.env == scope, "lost the suffix environment"
+    assert list(s.items(saved.value))[:4] == fields[1:5]
+    assert call(fn, s.put(b".ok")) == ".ok" and call(fn, 0) == ".other"
+    # Structural inspection of the rebuilt tree must see the original metadata.
+    _, rest = s.shape(fn)[1]
+    for expected in (b".source-id", b"source", b".term"):
+        field, rest = s.shape(rest)[1]
+        assert s[s.inspect(field, 0)[0]] == expected
+    # A closed body already supplying the parameter identity keeps that value.
+    captured = bind((p, s.put(b".old")))
+    case = s.put(u.Fork(s.put(b".*"), s.close(p, captured)))
+    tree = s.record(b".lambda", s.seq(p), case)
+    fn = u.run(u.State(tree, 0, s))
+    assert call(fn, s.put(b".new")) == ".old"
+    print(type(s).__name__, "shared environment, computed fields, captured tail and body")
+
+
 def later_binding(u, s):
     x, p = s.issue(b"x"), s.issue(b"p")
     ix, ip = s.identity(x, 0), s.identity(p, 0)
@@ -85,12 +138,13 @@ def later_binding(u, s):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as work:
         uniform = check.setup(Path(work))[3]
-        check.apply(uniform, HERE / "direct.patch")
+        check.apply(uniform.parent, HERE / "direct.patch")
         sys.path.insert(0, str(uniform))
         import unary
         for cls in (unary.Store, unary.PackedStore):
             trace(unary, cls())
             paths(unary, cls())
+            lambda_fields(unary, cls())
             later_binding(unary, cls())
         if "--full" in sys.argv:
             check.run(uniform, "-m", "unittest")
