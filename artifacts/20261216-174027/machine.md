@@ -56,20 +56,22 @@ environment once for the whole tree. The tag, metadata, `.term`,
 parameter and cases inherit it by rule 2. Resolve one or two distinct
 parameter identities and validate every pattern. Leave the bodies unread.
 
-Only the bodies gain parameter reservations. For each case, keep the
-pattern and replace the body with a closure. Its parent environment is
-the body's own. For a closed body or a case from another environment,
-take the extracted view first (10). Extend the parent with the
-reservations (3) and close the underlying body there.
+For each case, keep its pattern and prepare a template closure.
+Start with the body's own environment. For a closed body or a case from
+another environment, take the extracted view first (10). Extend that
+environment with parameter reservations (3). Save a closure containing
+the body reference and this extended environment.
 
 **5. Apply.** Close the operand at its site. Read the callee in place
-(2, 7-9). For an intrinsic see below. Evaluate a lambda tree if needed
-(4). Read the lambda in its definition environment. Pick the first
-matching case. Inspect the operand only for a split or a shape test.
-Copy the case closure, replacing its reservation block with the supplied
-slots and keeping its parent.
-Enter the copy (2) in this step with `K` unchanged. Abort if the callee
-resolves to an application or binder.
+(2, 7-9). For an intrinsic see below. Abort if the callee resolves to
+an application or binder. Evaluate a lambda tree if needed (4). Read the
+lambda in its definition environment. Pick the first matching case.
+Inspect the operand only for a split or a shape test.
+
+Use the selected case closure as a template. Take the parent of its
+saved environment. Extend that parent with the argument slots (3).
+Copy the body reference into a new closure with this call's environment.
+Enter the new closure (2) in this step with `K` unchanged.
 
 **6. Bind.** Close the binder, push it onto `K` and select the right-hand
 side in the clause's environment. When a value returns, pop the binder.
@@ -156,8 +158,9 @@ Numbered lines start steps. `P` is empty between steps. Comments cite rules.
 3  >E2, f >$ R   K=[]     # 5,1  save R at its site
    C2[E2]{R}
    P=[[f=F]] -> []        # 7,8  f supplies F
-   E3[0|p=C2]             # 5,3  .* matches, replace E1's block
-   C3[E3]{B}              # 2  enter C3, leave C1 intact
+   C1[E1]{B}              # 5    .* selects C1 as the template
+   E3[0|p=C2]             # 5,3  take parent 0 from E1, bind p to C2
+   C3[E3]{B}              # 5,2  copy B's reference from C1, enter C3
 
 4  >E3, >B       K=[]     # 6,1  reuse C3 and select .b
 
