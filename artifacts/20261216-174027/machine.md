@@ -1,5 +1,8 @@
 # The unary v0 machine
 
+> This version accompanies the [Python replay](replay.py). Read the
+> [revised machine](../20261216-183922/machine.md#identifiers) for the four identifier states.
+
 Only binders push onto the continuation. A lambda call goes straight
 to the selected body. Triage and case preparation read forks the same way.
 
