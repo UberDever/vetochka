@@ -79,8 +79,9 @@ block. The operand determines its slots, even in a wildcard case.
 | Fruit | Closed fruit | Closed fruit | `undefined` |
 | Fork | Closed fork | Extracted left child | Extracted right child |
 
-A whole parameter takes the original closed operand. Only a split or a
-shape test inspects it. Only splitting a fork starts extraction (10).
+A whole parameter takes the original closed operand, even when triage
+followed an identifier to find its shape. Only splitting a fork starts
+extraction (10).
 
 ### When a missing child matters
 
@@ -131,8 +132,12 @@ as a template closure. Preparing a case does not extract the body.
 **5. Apply.** Close the operand at its site. Read the callee in place
 (2, 7-9). For an intrinsic see below. Abort if the callee resolves to
 an application or binder. Evaluate a lambda tree if needed (4). Read the
-lambda in its definition environment. Pick the first matching case.
-Inspect the operand only for a split or a shape test.
+lambda in its definition environment.
+
+Determine the operand's shape once, even for `[x]` with `.*`. Follow
+closures and bound identifiers at the root (2, 7-9). A hole is a fork.
+An undefined identifier aborts here. Leave the children unread.
+Pick the first case that matches the shape.
 
 Use the selected case closure as a template. Take the parent of its
 saved environment. Extend that parent with the [argument slots](#argument-slots) (3).
@@ -226,6 +231,7 @@ Numbered lines start steps. `P` is empty between steps. Comments cite rules.
 3  >E2, f >$ R   K=[]     # 5,1  save R at its site
    C2[E2]{R}
    P=[[f=F]] -> []        # 7,8  f supplies F
+   >E2, C2[E2]{>R}        # 5,2  R is a fork
    C1[E1]{B}              # 5    .* selects C1 as the template
    E3[0|p=C2]             # 5,3  take parent 0 from E1, bind p to C2
    C3[E3]{B}              # 5,2  copy B's reference from C1, enter C3
@@ -246,6 +252,8 @@ Numbered lines start steps. `P` is empty between steps. Comments cite rules.
 
 The same `R` reads as `~[y,.z]` through `C2` and `~[.b,.z]` through `C5`.
 The call used `[p]`, so it never split `R`.
+
+[Six more traces](traces.md) have separate starting terms and solutions.
 
 ## Two paths through a fork
 
@@ -279,8 +287,8 @@ block younger than `p` across `C1`. Its `x` fills the hole in the pair.
 
 ## Details for other inputs
 
-- `.*` matches without a shape test. `.leaf`, `.fruit` and `.fork`
-  test shape. An explicit `.fork` pattern requires a split.
+- `.*` matches all three shapes. `.leaf`, `.fruit` and `.fork` each
+  match one. An explicit `.fork` pattern requires a split.
 - For each lookup, mark blocks pushed after crossing an empty block.
   Ignore marked `nil` slots when filling a hole. A matching `undefined`
   still aborts. Skip marked blocks when returning an ordinary fork.
