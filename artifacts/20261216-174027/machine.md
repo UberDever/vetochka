@@ -76,16 +76,38 @@ side in the clause's environment. When a value returns, pop the binder.
 Resolve the declaration in the clause's environment. Extend the saved
 **binder** environment with that binding and select the body there.
 
-**7. Look up.** Start with a hole. Walk to `0`, pushing blocks onto `P`.
-Read this stretch oldest first. Accept a matching slot only while the
-result is a hole. A reservation gives a link. A supplied slot gives a
-binding. An empty block turns a link into a hole, extracts a bound closure
-(10) and otherwise leaves the result alone.
+**7. Look up.** Start with a hole. Follow parents to `0`, pushing blocks
+onto `P`. Read the blocks collected by this lookup from oldest to newest.
+Accept a matching slot only while the result is a hole. A reservation
+gives a link. A supplied value gives a binding.
 
-**8. Follow a binding.** Drop the supplying block and its ancestors from
-this lookup. Keep the younger blocks. Follow the value at its saved site.
-Never carry the supplying block into its own operand. If no binding was
-found, drop just the blocks pushed by this lookup.
+At an empty block, update only the lookup result so far.
+
+- **Hole.** Keep the hole.
+- **Linked.** The link becomes a hole with the same identity.
+- **Bound.** Keep the binding. If its value is a closure, use its
+  extracted form (10) for this read.
+
+Continue through the remaining blocks. A later slot can fill a newly
+exposed hole. The stored bindings remain unchanged.
+
+**8. Follow a binding.** If rule 7 found a binding, pop blocks from
+`P` up to and including the block that supplied it. Follow the bound
+value in its saved environment. Rule 9 uses the blocks still on `P`.
+If rule 7 found no binding, pop only the blocks this lookup pushed.
+
+```text
+C2[E2]{~[y,.z]}    E3[0|p=C2]    E4[E3|y=C4]
+
+>E4, >p                  P=[]
+# climb E4 -> E3 -> 0    P=[[y=C4],[p=C2]]
+# pop through p=C2       P=[[y=C4]]
+>E2, C2[E2]{>~[y,.z]}    P=[[y=C4]]
+```
+
+The pair keeps its own environment `E2`. The binding of `p` cannot
+capture its own argument. Only `y=C4` was added after `p`, so only
+that block travels with this read.
 
 **9. Carry.** Pop only above this read's starting depth.
 For a hole, pop until a slot matches or none remain. Follow a supplied
@@ -94,10 +116,11 @@ being returned, attach the remaining blocks in pop order. Skip this
 during shape tests and for lambda trees.
 Each read restores its initial stack depth, including on abort.
 
-**10. Extract.** Close the subtree at its site. Keep a lambda, a closure
-in `0` or an already extracted closure. Otherwise put an empty block above
-the saved environment. This exposes unsupplied links as holes on later
-reads. Bindings survive. Internal decomposition alone adds no empty block.
+**10. Extract.** Close the subtree where you found it (1). Keep a lambda
+unchanged. Keep a closure unchanged if its environment is `0` or its
+newest block is empty. Otherwise return a new closure over the same
+subtree with an empty block added to its environment. Decomposing
+a fork alone adds no block.
 
 **11. Return.** Follow identifiers (7-9). An unresolved hole stays a hole.
 Reading a link as a result aborts. Keep a lambda, evaluate a lambda tree,
