@@ -102,21 +102,22 @@ shape aborts. A later declaration cannot fill the missing argument.
 Start at `step(t,0,[])`. One call gives the next `[t,E,K]` or the
 final value. The store and the pure effect `~` are implicit.
 
-- `fn[args]` defines a function. `on[triage]` selects the first matching
-  row. `let[bindings]` binds names for the rest of the sequence.
-- Each body is a sequence of expressions. Read it top to bottom.
-  The last expression gives the result. Indentation shows the body.
+- `fn[args]` defines a function. The first matching `on[triage]` row wins.
+- Put multiple expressions in a `: ... ;;` block. The last expression
+  gives the result.
+- Inside a block, `let[bindings]` binds names for the rest of that block.
 - Patterns can match trees and machine records. `.*` is a wildcard.
   `_` discards a result. `...cases` collects the remaining cases.
 - `K ++ [c]` pushes `c`. Matching it pops `c`. The same goes for `P`.
 - A failed binding, a failed `require` or no matching row aborts.
 
 ```text
-step = fn[t,E,K]
+step = fn[t,E,K]:
     on[C[D]{u},.*,.*]        install(t,K)
     on[[.$,f,a],.*,.*]       apply(f,a,K)
     on[[.binder,c,b],.*,.*]  bind(t,E,c,K)
     on[.*,.*,.*]             return(t,E,K)
+;;
 ```
 
 ### 1. Close
@@ -125,10 +126,11 @@ step = fn[t,E,K]
 `C[E]{t}` saves that pair in the store. Reuse an identical closure.
 
 ```text
-close = fn[t,E]
+close = fn[t,E]:
     on[C[D]{u},.*]       t
     on[Lambda[D]{u},.*]  t
     on[.*,.*]            C[E]{t}
+;;
 ```
 
 ### 2. Install and decompose
@@ -139,17 +141,18 @@ reading the body. `parts` gives both children the site of their fork.
 ```text
 install = fn[C[D]{u},K] [u,D,K]
 
-open = fn[t,E]
+open = fn[t,E]:
     on[C[D]{u},.*]       [u,D]
     on[Lambda[D]{u},.*]  [t,D]
     on[.*,.*]            [t,E]
+;;
 
-parts = fn[t,E]
+parts = fn[t,E]:
     on[Lambda[D]{u},.*]  parts(u,D)
     on[~[l,r],.*]        [[l,E],[r,E]]
+;;
 
-move = fn[t,from,to]
-    if(from == to): t ;; .else: close(t,from) ;;
+move = fn[t,from,to] if(from == to): t ;; .else: close(t,from) ;;
 ```
 
 A tagged pattern on `t` at `E` uses `fields(t,E)`. Follow the tag and
@@ -182,11 +185,12 @@ the issued identity if the spelling agrees and aborts otherwise.
 Only case bodies get a reservation block.
 
 ```text
-declare = fn[x,E]
+declare = fn[x,E]:
     let[[id,D] = read(x,E,.field)]
     identity(id,D)
+;;
 
-parameters = fn[[h,H]]
+parameters = fn[[h,H]]:
     let[[~[x,y],D] = read(h,H,.field)]
     let[i = declare(x,D)]
     let[[right,R] = read(y,D,.field)]
@@ -196,16 +200,18 @@ parameters = fn[[h,H]]
         require(i != j)
         [i,j]
     ;;
+;;
 
-evaluate = fn[tree,E]
+evaluate = fn[tree,E]:
     let[[.lambda,h,...cases] = fields(tree,E)]
     let[ids = parameters(h)]
     require(cases != [])
     let[reserved = map(fn[i] [i,nil],ids)]
     let[rows = map(prepare(reserved),cases)]
     Lambda[E]{tree with cases = rows}
+;;
 
-prepare = fn[reserved] fn[[c,D]]
+prepare = fn[reserved] fn[[c,D]]:
     let[[~[pattern,b],R] = read(c,D,.field)]
     let[[p,_] = read(pattern,R,.field)]
     require(p in [.*, .leaf, .fruit, .fork])
@@ -214,6 +220,7 @@ prepare = fn[reserved] fn[[c,D]]
     let[[body,base] = open(b,R)]
     let[T = extend(base,reserved)]
     move(~[pattern,C[T]{body}],R,D)
+;;
 ```
 
 ### 5. Apply
@@ -224,14 +231,15 @@ both have fork shape. Read the root even when the first case is `.*`.
 `atomic` rejects a directly nested application or binder.
 
 ```text
-apply = fn[[f,F],[a,E],K]
+apply = fn[[f,F],[a,E],K]:
     require(atomic(f,F) and atomic(a,E))
     let[A = close(a,E)]
     let[[g,G] = read(f,F,.field)]
     call(g,G,A,K)
+;;
 
-call = fn[g,G,A,K]
-    on[Lambda[E]{tree},.*,.*,.*]
+call = fn[g,G,A,K]:
+    on[Lambda[E]{tree},.*,.*,.*]:
         let[[.lambda,h,...cases] = fields(tree,E)]
         let[[root,D] = read(A,0,.field)]
         let[kind = shape(root)]
@@ -242,36 +250,44 @@ call = fn[g,G,A,K]
         let[call-env = extend(parent,slots)]
         let[case = C[call-env]{body}]
         install(case,K)
+    ;;
 
-    on[[.lambda,...],.*,.*,.*]
+    on[[.lambda,...],.*,.*,.*]:
         let[lambda = evaluate(g,G)]
         call(lambda,G,A,K)
+    ;;
 
-    on[[.intrinsic,[op,U]],.*,.*,.*]
+    on[[.intrinsic,[op,U]],.*,.*,.*]:
         let[[.unique,_] = read(op,U,.field)]
         let[[bytes,_] = read(A,0,.field)]
         let[id = issue(utf8(bytes))]
         deliver(close(id,0),K)
+    ;;
 
     on[.*,.*,.*,.*] abort
+;;
 
-choose = fn[cases,kind]
+choose = fn[cases,kind]:
     on[[],.*] abort
-    on[~[[c,E],rest],.*]
+    on[~[[c,E],rest],.*]:
         let[[~[pattern,template],R] = read(c,E,.field)]
         let[[p,_] = read(pattern,R,.field)]
         if(p == .* or p == kind): template ;; ...
         .else: choose(rest,kind) ;;
+    ;;
+;;
 
-supply = fn[ids,kind,A,operand]
+supply = fn[ids,kind,A,operand]:
     on[[i],.*,.*,.*]        [[i,A]]
     on[[i,j],.leaf,.*,.*]   [[i,undefined],[j,undefined]]
     on[[i,j],.fruit,.*,.*]  [[i,A],[j,undefined]]
-    on[[i,j],.fork,.*,[root,D]]
+    on[[i,j],.fork,.*,[root,D]]:
         let[[[l,L],[r,R]] = parts(root,D)]
         let[left = extract(close(l,L))]
         let[right = extract(close(r,R))]
         [[i,left],[j,right]]
+    ;;
+;;
 ```
 
 ### 6. Bind
@@ -280,17 +296,19 @@ The clause's site `D` supplies the right-hand side and the declaration.
 The saved binder's environment `E` is the parent for the body.
 
 ```text
-bind = fn[t,E,[c,H],K]
+bind = fn[t,E,[c,H],K]:
     let[saved = close(t,E)]
     let[[~[x,rhs],D] = read(c,H,.clause)]
     [rhs,D,K ++ [saved]]
+;;
 
-resume = fn[C[E]{t},V,K]
+resume = fn[C[E]{t},V,K]:
     let[[.binder,[c,H],[b,F]] = fields(t,E)]
     let[[~[x,rhs],D] = read(c,H,.clause)]
     let[i = declare(x,D)]
     let[body-env = extend(E,[[i,V]])]
     [move(b,F,E),body-env,K]
+;;
 ```
 
 ### 7. Look up
@@ -300,19 +318,21 @@ to `0`. On the way back, the oldest block gets the first chance to
 fill a hole. `marked` records whether the climb crossed an empty block.
 
 ```text
-lookup = fn[i,E,P,marked]
+lookup = fn[i,E,P,marked]:
     on[.*,0,.*,.*] [hole,P]
-    on[.*,~[parent,B],.*,.*]
+    on[.*,~[parent,B],.*,.*]:
         let[path = P ++ [[B,marked]]]     # traces omit the mark
         let[[s,Q] = lookup(i,parent,path,marked or B == [])]
-        let[merge = fn[slot,block]
+        let[merge = fn[slot,block]:
             on[hole,.*]       [block[i],P]
             on[nil,[]]        [hole,P]
             on[nil,.*]        [nil,P]
             on[C[D]{u},[]]    [extract(slot),Q]
             on[.*,.*]         [slot,Q]   # includes undefined
-        ]
+        ;;]
         merge(s,B)
+    ;;
+;;
 ```
 
 `P` ends just below `B`. If `B` supplies the binding, returning `P`
@@ -329,27 +349,30 @@ its own site, so `walk(slot,0,...)` starts in `0` and installs that site.
 ```text
 read = fn[t,E,use] walk(t,E,[],use)
 
-walk = fn[t,E,P,use]
+walk = fn[t,E,P,use]:
     on[C[D]{u},.*,.*,.*]       walk(u,D,P,use)
     on[Lambda[D]{u},.*,.*,.*]  [t,D]
-    on[[.id,...],.*,.*,.*]
+    on[[.id,...],.*,.*,.*]:
         let[i = identity(t,E)]
         let[[s,Q] = lookup(i,E,P,false)]
-        let[follow = fn[slot,rest]
+        let[follow = fn[slot,rest]:
             on[undefined,.*]  abort
             on[nil,.*]        [t,E]
             on[hole,[]]       [t,E]
-            on[hole,R ++ [[B,m]]]
+            on[hole,R ++ [[B,m]]]:
                 let[v = visible(B,m)[i]]
                 if(v == nil): [t,extend(E,B)] ;; ...
                 .else: follow(v,R) ;;
+            ;;
             on[.*,.*]         walk(slot,0,rest,use)
-        ]
+        ;;]
         follow(s,Q)
+    ;;
 
     on[[.lambda,...],.*,.*,.*] [t,E]
     on[~[l,r],.*,.*,.*]        [t,carry(E,P,use)]
     on[.*,.*,.*,.*]            [t,E]
+;;
 ```
 
 ```text
@@ -367,18 +390,21 @@ A marked block can supply a value but cannot reserve an exposed hole.
 For a fork, attach blocks in pop order. A shape test uses `.field`.
 
 ```text
-visible = fn[B,marked]
+visible = fn[B,marked]:
     on[.*,true]  filter(fn[[i,v]] v != nil,B)
     on[.*,false] B
+;;
 
-carry = fn[E,P,use]
+carry = fn[E,P,use]:
     on[.*,[],.*]                   E
     on[.*,.*,.field]               E
     on[.*,Q ++ [[B,true]],.result] carry(E,Q,use)
-    on[.*,Q ++ [[B,m]],.*]
+    on[.*,Q ++ [[B,m]],.*]:
         let[slots = visible(B,m)]
         if(slots == []): carry(E,Q,use) ;; ...
         .else: carry(extend(E,slots),Q,use) ;;
+    ;;
+;;
 ```
 
 ### 10. Extract
@@ -387,28 +413,32 @@ Only splitting a fork starts extraction. An empty block propagates
 it across a bound closure in rule 7.
 
 ```text
-extract = fn[V]
+extract = fn[V]:
     on[Lambda[D]{u}]   V
     on[C[0]{u}]        V
     on[C[~[D,[]]]{u}]  V
     on[C[D]{u}]        C[extend(D,[])]{u}
+;;
 ```
 
 ### 11. Return
 
 ```text
-return = fn[t,E,K]
+return = fn[t,E,K]:
     let[[u,D] = read(t,E,.result)]
     let[V = value(u,D)]
     deliver(V,K)
+;;
 
-value = fn[u,D]
+value = fn[u,D]:
     on[[.lambda,...],.*] evaluate(u,D)
     on[.*,.*]            close(u,D)
+;;
 
-deliver = fn[V,K]
+deliver = fn[V,K]:
     on[.*,[]]           V
     on[.*,rest ++ [c]]  resume(c,V,rest)
+;;
 ```
 
 Only `step` executes an application or binder. Reaching either through
