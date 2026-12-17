@@ -99,76 +99,237 @@ shape aborts. A later declaration cannot fill the missing argument.
 
 ## Rules
 
-Dispatch on control. Enter a closure (2), handle an application (5),
-start a binder (6) or return a value (11). Reading a field follows bound
-identifiers (7-9) without executing the field.
+Start at `step(t,0,[])`. One call gives the next `[t,E,K]` or the
+final value. The store and the pure effect `~` are implicit.
 
-**1. Close.** Save a value with the environment where you found it.
-Keep an existing closure or lambda. Reuse an identical closure if available.
+- `fn[args]` defines a function. `let[bindings]` binds results in order.
+- `on[triage]` selects the first matching row. These pseudocode patterns
+  can match whole trees and machine records. `.*` is a wildcard.
+  `_` discards a result. `...cases` collects the remaining cases.
+- `K ++ [c]` pushes `c`. Matching it pops `c`. The same goes for `P`.
+- A failed binding, a failed `require` or no matching row aborts.
 
-**2. Install and decompose.** Crossing a closure installs its saved
-environment. At control, continue with its contents. During a read,
-both children start in the environment where you reached the fork.
-Crossing a closure on one path leaves its sibling alone. Reuse unchanged
-children. When moving a subtree to another environment, retain its
-original environment once at the subtree root (1).
+```text
+step = fn[t,E,K]
+    on[C[D]{u},.*,.*]        install(t,K)
+    on[[.$,f,a],.*,.*]       apply(f,a,K)
+    on[[.binder,c,b],.*,.*]  bind(t,E,c,K)
+    on[.*,.*,.*]             return(t,E,K)
+```
 
-**3. Extend.** `E2[E1|x=V]` adds a block to parent `E1`. Its representation
-is `~[E1,[[ix,V]]]`. Use the slots in the identifier table. An empty
-block `E2[E1|]` marks extraction. Compare issued identities throughout.
-Leave the parent intact.
+### 1. Close
 
-**4. Evaluate a lambda tree.** A `Lambda` saves the definition
-environment once for the whole tree. The tag, metadata, `.term`,
-parameter and cases inherit it by rule 2. Resolve one or two distinct
-parameter identities and validate every pattern. Leave the bodies unread.
+`[t,E]` pairs a reference with the environment where we found it.
+`C[E]{t}` saves that pair in the store. Reuse an identical closure.
 
-For each case, keep its pattern. If the body is already closed, take
-its underlying body reference and saved environment. Otherwise use the
-case's environment. Extend that environment with a `nil` slot for each
-parameter (3). Save the body reference and this extended environment
-as a template closure. Preparing a case does not extract the body.
+```text
+close = fn[t,E]
+    on[C[D]{u},.*]       t
+    on[Lambda[D]{u},.*]  t
+    on[.*,.*]            C[E]{t}
+```
 
-**5. Apply.** Close the operand at its site. Read the callee in place
-(2, 7-9). For an intrinsic see below. Abort if the callee resolves to
-an application or binder. Evaluate a lambda tree if needed (4). Read the
-lambda in its definition environment.
+### 2. Install and decompose
 
-Determine the operand's shape once, even for `[x]` with `.*`. Follow
-closures and bound identifiers at the root (2, 7-9). A hole is a fork.
-An undefined identifier aborts here. Leave the children unread.
-Pick the first case that matches the shape.
+`install` selects control. `open` takes a body and its site without
+reading the body. `parts` gives both children the site of their fork.
 
-Use the selected case closure as a template. Take the parent of its
-saved environment. Extend that parent with the [argument slots](#argument-slots) (3).
-Copy the body reference into a new closure with this call's environment.
-Enter the new closure (2) in this step with `K` unchanged.
+```text
+install = fn[C[D]{u},K] [u,D,K]
 
-**6. Bind.** Close the binder, push it onto `K` and select the right-hand
-side in the clause's environment. When a value returns, pop the binder.
-Resolve the declaration in the clause's environment. Extend the saved
-**binder** environment with that binding and select the body there.
+open = fn[t,E]
+    on[C[D]{u},.*]       [u,D]
+    on[Lambda[D]{u},.*]  [t,D]
+    on[.*,.*]            [t,E]
 
-**7. Look up.** Start with a hole. Follow parents to `0`, pushing blocks
-onto `P`. Read the blocks collected by this lookup from oldest to newest.
-Only a hole can take the state of a matching slot.
+parts = fn[t,E]
+    on[Lambda[D]{u},.*]  parts(u,D)
+    on[~[l,r],.*]        [[l,E],[r,E]]
 
-At an empty block, update only the lookup result so far.
+move = fn[t,from,to]
+    if(from == to): t ;; .else: close(t,from) ;;
+```
 
-- **Hole.** Keep the hole.
-- **Linked.** Expose a hole with the same identity.
-- **Bound.** Keep the binding. For a closure, carry extraction into its
-  saved environment (10) for this read.
-- **Undefined.** Keep it undefined.
+A tagged pattern on `t` at `E` uses `fields(t,E)`. Follow the tag and
+required list tails with `read` (8) in `.field` mode. Skip metadata.
+The fields keep their sites. A raw fork pattern `~[l,r]` gives bare
+references.
 
-A later slot can fill an exposed hole. It cannot change a binding or
-an undefined result. The stored blocks remain unchanged.
+```text
+# When both fields come from E
+fields([.$,f,a],E) = [.$,[f,E],[a,E]]
+```
 
-**8. Follow a binding.** Abort if the result is undefined.
-For a binding, pop blocks from `P` through the block that supplied it.
-Follow the bound value in its saved environment. Rule 9 uses the blocks
-still on `P`.
-If rule 7 found no binding, pop only the blocks this lookup pushed.
+Keep metadata and unchanged fields when rebuilding. If a tail came
+from another site, `move` that tail once at its root.
+
+### 3. Extend
+
+`B` is a list of slots `[i,V]`. `B[i]` gives the value for issued
+identity `i` or `hole` if absent. `keys(B)` gives the identities in
+order. An empty block marks extraction.
+
+```text
+extend = fn[E,B] ~[E,B]
+```
+
+### 4. Evaluate a lambda tree
+
+`identity(id,D)` reads both `.id` fields at their sites. It returns
+the issued identity if the spelling agrees and aborts otherwise.
+Only case bodies get a reservation block.
+
+```text
+declare = fn[x,E] let[
+    [id,D] = read(x,E,.field)
+] identity(id,D)
+
+parameters = fn[[h,H]] let[
+    [~[x,y],D] = read(h,H,.field),
+    i = declare(x,D),
+    [right,R] = read(y,D,.field),
+    finish = fn[r]
+        on[~]   [i]
+        on[.*]  let[j = identity(r,R), _ = require(i != j)] [i,j]
+] finish(right)
+
+evaluate = fn[tree,E] let[
+    [.lambda,h,...cases] = fields(tree,E),
+    ids = parameters(h),
+    reserved = map(fn[i] [i,nil],ids),
+    _ = require(cases != []),
+    prepare = fn[[c,D]] let[
+        [~[pattern,b],R] = read(c,D,.field),
+        [p,_] = read(pattern,R,.field),
+        _ = require(p in [.*, .leaf, .fruit, .fork]),
+        _ = require(p != .fork or length(ids) == 2),
+        [body,base] = open(b,R),
+        T = extend(base,reserved)
+    ] move(~[pattern,C[T]{body}],R,D)
+] Lambda[E]{tree with cases = map(prepare,cases)}
+```
+
+### 5. Apply
+
+`A` is the closed operand. `[root,D]` is what triage sees.
+`shape` gives `.leaf`, `.fruit` or `.fork`. A hole and a lambda
+both have fork shape. Read the root even when the first case is `.*`.
+`atomic` rejects a directly nested application or binder.
+
+```text
+apply = fn[[f,F],[a,E],K] let[
+    _ = require(atomic(f,F) and atomic(a,E)),
+    A = close(a,E),
+    [g,G] = read(f,F,.field),
+    call = fn[t,D]
+        on[Lambda[H]{u},.*]     invoke(t,A,K)
+        on[[.lambda,...],.*]    invoke(evaluate(t,D),A,K)
+        on[[.intrinsic,[op,U]],.*] let[
+            [.unique,_] = read(op,U,.field),
+            [bytes,_] = read(A,0,.field)
+        ] deliver(close(issue(utf8(bytes)),0),K)
+        on[.*,.*] abort
+] call(g,G)
+
+invoke = fn[Lambda[E]{tree},A,K] let[
+    [.lambda,h,...cases] = fields(tree,E),
+    [root,D] = read(A,0,.field),
+    kind = shape(root),
+    C[T]{body} = choose(cases,kind),
+    ~[parent,reserved] = T,
+    slots = supply(keys(reserved),kind,A,[root,D]),
+    call-env = extend(parent,slots)
+] install(C[call-env]{body},K)
+
+choose = fn[cases,kind]
+    on[~[[c,E],rest],.*] let[
+        [~[pattern,template],R] = read(c,E,.field),
+        [p,_] = read(pattern,R,.field)
+    ] if(p == .* or p == kind): template ;; ...
+      .else: choose(rest,kind) ;;
+
+supply = fn[ids,kind,A,operand]
+    on[[i],.*,.*,.*]        [[i,A]]
+    on[[i,j],.leaf,.*,.*]   [[i,undefined],[j,undefined]]
+    on[[i,j],.fruit,.*,.*]  [[i,A],[j,undefined]]
+    on[[i,j],.fork,.*,[root,D]] let[
+        [[l,L],[r,R]] = parts(root,D)
+    ] [[i,extract(close(l,L))],[j,extract(close(r,R))]]
+```
+
+### 6. Bind
+
+The clause's site `D` supplies the right-hand side and the declaration.
+The saved binder's environment `E` is the parent for the body.
+
+```text
+bind = fn[t,E,[c,H],K] let[
+    saved = close(t,E),
+    [~[x,rhs],D] = read(c,H,.clause)
+] [rhs,D,K ++ [saved]]
+
+resume = fn[C[E]{t},V,K] let[
+    [.binder,[c,H],[b,F]] = fields(t,E),
+    [~[x,rhs],D] = read(c,H,.clause),
+    i = declare(x,D)
+] [move(b,F,E),extend(E,[[i,V]]),K]
+```
+
+### 7. Look up
+
+`lookup` gives `[slot,remaining-stack]`. Push each block on the way
+to `0`. On the way back, the oldest block gets the first chance to
+fill a hole. `marked` records whether the climb crossed an empty block.
+
+```text
+lookup = fn[i,E,P,marked]
+    on[.*,0,.*,.*] [hole,P]
+    on[.*,~[parent,B],.*,.*] let[
+        path = P ++ [[B,marked]],     # traces omit the mark
+        [s,Q] = lookup(i,parent,path,marked or B == []),
+        merge = fn[slot,block]
+            on[hole,.*]       [block[i],P]
+            on[nil,[]]        [hole,P]
+            on[nil,.*]        [nil,P]
+            on[C[D]{u},[]]    [extract(slot),Q]
+            on[.*,.*]         [slot,Q]   # includes undefined
+    ] merge(s,B)
+```
+
+`P` ends just below `B`. If `B` supplies the binding, returning `P`
+pops through `B`. If an older block supplied it, keep that block's
+answer `Q`.
+
+### 8. Follow a binding
+
+Each `read` owns its part of the stack. A nested field read starts
+with `[]`. Following a binding continues with the remaining stack.
+A `nil` slot stays linked inside its template. A supplied value saves
+its own site, so `walk(slot,0,...)` starts in `0` and installs that site.
+
+```text
+read = fn[t,E,use] walk(t,E,[],use)
+
+walk = fn[t,E,P,use]
+    on[C[D]{u},.*,.*,.*]       walk(u,D,P,use)
+    on[Lambda[D]{u},.*,.*,.*]  [t,D]
+    on[[.id,...],.*,.*,.*] let[
+        i = identity(t,E),
+        [s,Q] = lookup(i,E,P,false),
+        follow = fn[slot,rest]
+            on[undefined,.*]  abort
+            on[nil,.*]        [t,E]
+            on[hole,[]]       [t,E]
+            on[hole,R ++ [[B,m]]] let[
+                v = visible(B,m)[i]
+            ] if(v == nil): [t,extend(E,B)] ;; ...
+              .else: follow(v,R) ;;
+            on[.*,.*]         walk(slot,0,rest,use)
+    ] follow(s,Q)
+    on[[.lambda,...],.*,.*,.*] [t,E]
+    on[~[l,r],.*,.*,.*]        [t,carry(E,P,use)]
+    on[.*,.*,.*,.*]            [t,E]
+```
 
 ```text
 C2[E2]{~[y,.z]}    E3[0|p=C2]    E4[E3|y=C4]
@@ -179,29 +340,56 @@ C2[E2]{~[y,.z]}    E3[0|p=C2]    E4[E3|y=C4]
 >E2, C2[E2]{>~[y,.z]}    P=[[y=C4]]
 ```
 
-The pair keeps its own environment `E2`. The binding of `p` cannot
-capture its own argument. Only `y=C4` was added after `p`, so only
-that block travels with this read.
+### 9. Carry
 
-**9. Carry.** Pop only above this read's starting depth. For a hole,
-pop until a slot matches or none remain. Follow a value, attach a
-reservation's block or abort on `undefined`. For an ordinary fork
-being returned, attach the remaining blocks in pop order. Skip this
-during shape tests and for lambda trees. Each read restores its initial
-stack depth, including on abort.
+A marked block can supply a value but cannot reserve an exposed hole.
+For a fork, attach blocks in pop order. A shape test uses `.field`.
 
-**10. Extract.** When a split takes the children of a fork, close each
-child where it was found (1, 2). Keep a lambda unchanged. Keep a closure
-unchanged if its environment is `0` or its newest block is empty.
-Otherwise make a closure over the same subtree with an empty block
-above its saved environment. Rule 7 propagates this boundary through
-bound closures on demand. Leave descendants unread.
+```text
+visible = fn[B,marked]
+    on[.*,true]  filter(fn[[i,v]] v != nil,B)
+    on[.*,false] B
 
-**11. Return.** Follow identifiers (7-9). A hole returns its identifier.
-Keep a lambda, evaluate a lambda tree or close any other result at
-its site (1). An application or binder reached through an identifier
-returns as data. Returning a fork adds no extraction block. With empty
-`K`, finish. Otherwise deliver the result to rule 6 in the same step.
+carry = fn[E,P,use]
+    on[.*,[],.*]                   E
+    on[.*,.*,.field]               E
+    on[.*,Q ++ [[B,true]],.result] carry(E,Q,use)
+    on[.*,Q ++ [[B,m]],.*] let[
+        slots = visible(B,m),
+        next = if(slots == []): E ;; .else: extend(E,slots) ;;
+    ] carry(next,Q,use)
+```
+
+### 10. Extract
+
+Only splitting a fork starts extraction. An empty block propagates
+it across a bound closure in rule 7.
+
+```text
+extract = fn[V]
+    on[Lambda[D]{u}]   V
+    on[C[0]{u}]        V
+    on[C[~[D,[]]]{u}]  V
+    on[C[D]{u}]        C[extend(D,[])]{u}
+```
+
+### 11. Return
+
+```text
+return = fn[t,E,K] let[
+    [u,D] = read(t,E,.result),
+    value = fn[v,site]
+        on[[.lambda,...],.*] evaluate(v,site)
+        on[.*,.*]            close(v,site)
+] deliver(value(u,D),K)
+
+deliver = fn[V,K]
+    on[.*,[]]           V
+    on[.*,rest ++ [c]]  resume(c,V,rest)
+```
+
+Only `step` executes an application or binder. Reaching either through
+an identifier returns it as data. `deliver` runs in the same step.
 
 ## Trace
 
