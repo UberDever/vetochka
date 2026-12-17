@@ -105,7 +105,8 @@ final value. The store and the pure effect `~` are implicit.
 - `fn[args]` defines a function. The first matching `on[triage]` row wins.
 - Put multiple expressions in a `: ... ;;` block. The last expression
   gives the result.
-- Inside a block, `let[bindings]` binds names for the rest of that block.
+- `a = b` binds `a` for the rest of the block. A pattern can bind several
+  names at once, as in `[s,Q] = lookup(...)`.
 - Patterns can match trees and machine records. `.*` is a wildcard.
   `_` discards a result. `...cases` collects the remaining cases.
 - `K ++ [c]` pushes `c`. Matching it pops `c`. The same goes for `P`.
@@ -186,39 +187,39 @@ Only case bodies get a reservation block.
 
 ```text
 declare = fn[x,E]:
-    let[[id,D] = read(x,E,.field)]
+    [id,D] = read(x,E,.field)
     identity(id,D)
 ;;
 
 parameters = fn[[h,H]]:
-    let[[~[x,y],D] = read(h,H,.field)]
-    let[i = declare(x,D)]
-    let[[right,R] = read(y,D,.field)]
+    [~[x,y],D] = read(h,H,.field)
+    i = declare(x,D)
+    [right,R] = read(y,D,.field)
     if(right == ~): [i] ;; ...
     .else:
-        let[j = identity(right,R)]
+        j = identity(right,R)
         require(i != j)
         [i,j]
     ;;
 ;;
 
 evaluate = fn[tree,E]:
-    let[[.lambda,h,...cases] = fields(tree,E)]
-    let[ids = parameters(h)]
+    [.lambda,h,...cases] = fields(tree,E)
+    ids = parameters(h)
     require(cases != [])
-    let[reserved = map(fn[i] [i,nil],ids)]
-    let[rows = map(prepare(reserved),cases)]
+    reserved = map(fn[i] [i,nil],ids)
+    rows = map(prepare(reserved),cases)
     Lambda[E]{tree with cases = rows}
 ;;
 
 prepare = fn[reserved] fn[[c,D]]:
-    let[[~[pattern,b],R] = read(c,D,.field)]
-    let[[p,_] = read(pattern,R,.field)]
+    [~[pattern,b],R] = read(c,D,.field)
+    [p,_] = read(pattern,R,.field)
     require(p in [.*, .leaf, .fruit, .fork])
     require(p != .fork or length(reserved) == 2)
 
-    let[[body,base] = open(b,R)]
-    let[T = extend(base,reserved)]
+    [body,base] = open(b,R)
+    T = extend(base,reserved)
     move(~[pattern,C[T]{body}],R,D)
 ;;
 ```
@@ -233,34 +234,34 @@ both have fork shape. Read the root even when the first case is `.*`.
 ```text
 apply = fn[[f,F],[a,E],K]:
     require(atomic(f,F) and atomic(a,E))
-    let[A = close(a,E)]
-    let[[g,G] = read(f,F,.field)]
+    A = close(a,E)
+    [g,G] = read(f,F,.field)
     call(g,G,A,K)
 ;;
 
 call = fn[g,G,A,K]:
     on[Lambda[E]{tree},.*,.*,.*]:
-        let[[.lambda,h,...cases] = fields(tree,E)]
-        let[[root,D] = read(A,0,.field)]
-        let[kind = shape(root)]
-        let[C[T]{body} = choose(cases,kind)]
+        [.lambda,h,...cases] = fields(tree,E)
+        [root,D] = read(A,0,.field)
+        kind = shape(root)
+        C[T]{body} = choose(cases,kind)
 
-        let[~[parent,reserved] = T]
-        let[slots = supply(keys(reserved),kind,A,[root,D])]
-        let[call-env = extend(parent,slots)]
-        let[case = C[call-env]{body}]
+        ~[parent,reserved] = T
+        slots = supply(keys(reserved),kind,A,[root,D])
+        call-env = extend(parent,slots)
+        case = C[call-env]{body}
         install(case,K)
     ;;
 
     on[[.lambda,...],.*,.*,.*]:
-        let[lambda = evaluate(g,G)]
+        lambda = evaluate(g,G)
         call(lambda,G,A,K)
     ;;
 
     on[[.intrinsic,[op,U]],.*,.*,.*]:
-        let[[.unique,_] = read(op,U,.field)]
-        let[[bytes,_] = read(A,0,.field)]
-        let[id = issue(utf8(bytes))]
+        [.unique,_] = read(op,U,.field)
+        [bytes,_] = read(A,0,.field)
+        id = issue(utf8(bytes))
         deliver(close(id,0),K)
     ;;
 
@@ -270,8 +271,8 @@ call = fn[g,G,A,K]:
 choose = fn[cases,kind]:
     on[[],.*] abort
     on[~[[c,E],rest],.*]:
-        let[[~[pattern,template],R] = read(c,E,.field)]
-        let[[p,_] = read(pattern,R,.field)]
+        [~[pattern,template],R] = read(c,E,.field)
+        [p,_] = read(pattern,R,.field)
         if(p == .* or p == kind): template ;; ...
         .else: choose(rest,kind) ;;
     ;;
@@ -282,9 +283,9 @@ supply = fn[ids,kind,A,operand]:
     on[[i,j],.leaf,.*,.*]   [[i,undefined],[j,undefined]]
     on[[i,j],.fruit,.*,.*]  [[i,A],[j,undefined]]
     on[[i,j],.fork,.*,[root,D]]:
-        let[[[l,L],[r,R]] = parts(root,D)]
-        let[left = extract(close(l,L))]
-        let[right = extract(close(r,R))]
+        [[l,L],[r,R]] = parts(root,D)
+        left = extract(close(l,L))
+        right = extract(close(r,R))
         [[i,left],[j,right]]
     ;;
 ;;
@@ -297,16 +298,16 @@ The saved binder's environment `E` is the parent for the body.
 
 ```text
 bind = fn[t,E,[c,H],K]:
-    let[saved = close(t,E)]
-    let[[~[x,rhs],D] = read(c,H,.clause)]
+    saved = close(t,E)
+    [~[x,rhs],D] = read(c,H,.clause)
     [rhs,D,K ++ [saved]]
 ;;
 
 resume = fn[C[E]{t},V,K]:
-    let[[.binder,[c,H],[b,F]] = fields(t,E)]
-    let[[~[x,rhs],D] = read(c,H,.clause)]
-    let[i = declare(x,D)]
-    let[body-env = extend(E,[[i,V]])]
+    [.binder,[c,H],[b,F]] = fields(t,E)
+    [~[x,rhs],D] = read(c,H,.clause)
+    i = declare(x,D)
+    body-env = extend(E,[[i,V]])
     [move(b,F,E),body-env,K]
 ;;
 ```
@@ -321,15 +322,15 @@ fill a hole. `marked` records whether the climb crossed an empty block.
 lookup = fn[i,E,P,marked]:
     on[.*,0,.*,.*] [hole,P]
     on[.*,~[parent,B],.*,.*]:
-        let[path = P ++ [[B,marked]]]     # traces omit the mark
-        let[[s,Q] = lookup(i,parent,path,marked or B == [])]
-        let[merge = fn[slot,block]:
+        path = P ++ [[B,marked]]     # traces omit the mark
+        [s,Q] = lookup(i,parent,path,marked or B == [])
+        merge = fn[slot,block]:
             on[hole,.*]       [block[i],P]
             on[nil,[]]        [hole,P]
             on[nil,.*]        [nil,P]
             on[C[D]{u},[]]    [extract(slot),Q]
             on[.*,.*]         [slot,Q]   # includes undefined
-        ;;]
+        ;;
         merge(s,B)
     ;;
 ;;
@@ -353,19 +354,19 @@ walk = fn[t,E,P,use]:
     on[C[D]{u},.*,.*,.*]       walk(u,D,P,use)
     on[Lambda[D]{u},.*,.*,.*]  [t,D]
     on[[.id,...],.*,.*,.*]:
-        let[i = identity(t,E)]
-        let[[s,Q] = lookup(i,E,P,false)]
-        let[follow = fn[slot,rest]:
+        i = identity(t,E)
+        [s,Q] = lookup(i,E,P,false)
+        follow = fn[slot,rest]:
             on[undefined,.*]  abort
             on[nil,.*]        [t,E]
             on[hole,[]]       [t,E]
             on[hole,R ++ [[B,m]]]:
-                let[v = visible(B,m)[i]]
+                v = visible(B,m)[i]
                 if(v == nil): [t,extend(E,B)] ;; ...
                 .else: follow(v,R) ;;
             ;;
             on[.*,.*]         walk(slot,0,rest,use)
-        ;;]
+        ;;
         follow(s,Q)
     ;;
 
@@ -400,7 +401,7 @@ carry = fn[E,P,use]:
     on[.*,.*,.field]               E
     on[.*,Q ++ [[B,true]],.result] carry(E,Q,use)
     on[.*,Q ++ [[B,m]],.*]:
-        let[slots = visible(B,m)]
+        slots = visible(B,m)
         if(slots == []): carry(E,Q,use) ;; ...
         .else: carry(extend(E,slots),Q,use) ;;
     ;;
@@ -425,8 +426,8 @@ extract = fn[V]:
 
 ```text
 return = fn[t,E,K]:
-    let[[u,D] = read(t,E,.result)]
-    let[V = value(u,D)]
+    [u,D] = read(t,E,.result)
+    V = value(u,D)
     deliver(V,K)
 ;;
 
