@@ -1,7 +1,7 @@
 """Run python3 -B -m unittest here. Each example uses a fresh store."""
 import unittest
 
-from machine import Abort, Cells, Closure, Fork, Lambda, Machine, PackedStore
+from machine import Abort, Cells, Closure, Fork, Lambda, Machine, PackedStore, parse
 
 
 class MachineTests(unittest.TestCase):
@@ -18,6 +18,63 @@ class MachineTests(unittest.TestCase):
 
     def fruit(self, result):
         return self.s[self.m.read(result, 0)[0]]
+
+    def test_fork_and_leaf_call(self):
+        self.assertEqual(parse("~(x, y)")[1][0][0], "nyad")
+        self.assertEqual(parse("(~)(x, y)")[1][0][0], "call")
+        self.assertEqual(self.m.parse("~(.a, ~)"), self.m.parse("[.a]"))
+
+    def test_inline_binder_resolves_rhs_before_declaring(self):
+        m, s = self.m, self.s
+        t = m.parse("[.binder,~[x,.outer],[.binder,~[x,x],x]]")
+        _, (first, _), (inner, _) = m.fields(t)
+        _, (second, _), (body, _) = m.fields(inner)
+        self.assertNotEqual(s[first].left, s[second].left)
+        self.assertEqual(s[second], Fork(body, s[first].left))
+        self.assertEqual(self.fruit(m.run(t)), b".outer")
+        self.assertEqual(self.fruit(self.run_term(
+            "[.binder,~[x,.outer],[.binder,~[x,.inner],x]]")), b".inner")
+
+    def test_inline_parameters_are_local_to_all_bodies(self):
+        for header, operand, name, want in (("[x]", ".in", "x", b".in"),
+                                           ("~[x,y]", "~[.l,.r]", "y", b".r")):
+            with self.subTest(header=header):
+                fn = f"[.lambda,.source-id,{{f}},.term,{header},~[.leaf,{name}],~[.*,{name}]]"
+                expr = f"[.binder,~[{name},.outer],[.$,{fn},{operand}]]"
+                self.assertEqual(self.fruit(self.run_term(expr)), want)
+        term = "[.binder,~[x,.fruit],[.$,[.lambda,[x],~[x,x]],.inner]]"
+        self.assertEqual(self.fruit(self.run_term(term)), b".inner")
+
+    def test_expanded_lists_declare_the_same_way(self):
+        binder = "[.binder,~(x,.outer),~(.binder,[~(x,.in),x])]"
+        call = "[.binder,~(x,.outer),[.$,~(.lambda,~([x],[~(.*,x)])),.in]]"
+        for term in (binder, call):
+            with self.subTest(term=term):
+                self.assertEqual(self.fruit(self.run_term(term)), b".in")
+
+    def test_supplied_declarations_read_their_saved_names(self):
+        for body in ("[.binder,~[c,[x]],[.lambda,c,~[.*,x]]]",
+                     "[.binder,~[c,~[x,.value]],[.binder,c,x]]"):
+            with self.subTest(body=body), self.assertRaises(Abort):
+                self.run_term(f"[.binder,~[x,.outer],{body}]")
+
+    def test_supplied_header_can_bind_a_generated_identity(self):
+        fresh = "[.$,[.intrinsic,.unique],{x}]"
+        for header, operand, want in (("[k]", ".a", b".a"),
+                                      ("~(l,k)", "~(.a,.b)", b".b")):
+            with self.subTest(header=header):
+                fn = "[.lambda,c,~(.*,q)]"
+                expr = (f"[.binder,~(k,{fresh}),[.binder,~(q,k),"
+                        f"[.binder,~(c,{header}),[.$,{fn},{operand}]]]]")
+                self.assertEqual(self.fruit(self.run_term(expr)), want)
+
+    def test_inline_k_cannot_bind_the_identity_held_by_outer_k(self):
+        prefix = "[.binder,~(k,[.$,[.intrinsic,.unique],{x}]),[.binder,~(q,k),"
+        for body in ("[.binder,~(k,.inner),q]", "[.$,[.lambda,[k],~(.*,q)],.inner]"):
+            with self.subTest(body=body):
+                result = self.run_term(prefix + body + "]]")
+                key, = self.m.slots(self.s[self.steps[2][1]].right).values()
+                self.assertEqual(result, key)
 
     def test_fields(self):
         m, s = self.m, self.s
@@ -100,7 +157,7 @@ class MachineTests(unittest.TestCase):
         self.assertEqual(s[a].env, 0)
         term = ("[.binder,~[kind,.id],[.binder,~[i," + fresh + "],"
                 "[.binder,~[tail,[.$,[.lambda,~[l,r],~[.fork,r]],i]],"
-                "[.binder,~[i,.ok],~[kind,tail]]]]]")
+                "[.binder,~(c,~(i,.ok)),[.binder,c,~(kind,tail)]]]]]")
         self.assertEqual(self.fruit(self.run_term(term)), b".ok")
 
     def test_fields_reject_bad_inputs(self):
@@ -116,13 +173,13 @@ class MachineTests(unittest.TestCase):
                      "[.lambda,[x],~[.*,x],~[.bad,x]]", "[.$,missing,~]",
                      "[.$,[.lambda,[x],~[.leaf,x]],.a]", "[.$,f,[.$,g,.a]]",
                      "[.$,[.lambda,[x],~[.*,x]],[.binder,~[a,.a],a]]",
-                     "[.$,[.intrinsic,.unique],~{ff}]",
-                     "[.binder,~[x,.outer],[.lambda,[x],~[.*,x]]]"):
+                     "[.$,[.intrinsic,.unique],~{ff}]"):
             with self.subTest(tree=tree), self.assertRaises(Abort):
                 self.run_term(tree)
 
     def test_binder_uses_supplied_clause_then_resumes_in_its_own_environment(self):
-        source = "[.binder,~[c,~[x,y]],[.binder,~[y,.ok],[.binder,c,x]]]"
+        source = ("[.binder,~(y,[.$,[.intrinsic,.unique],{y}]),"
+                  "[.binder,~(c,~(x,y)),[.binder,~(d,~(y,.ok)),[.binder,d,[.binder,c,x]]]]]")
         self.assertEqual(self.fruit(self.run_term(source)), b".ok")
 
     def test_only_a_clause_carries_marked_values(self):
@@ -147,8 +204,13 @@ class MachineTests(unittest.TestCase):
 
     def test_main_trace(self):
         m, s = self.m, self.s
-        term = "[.binder,~[f,[.lambda,[p],~[.*,[.binder,~[y,.b],p]]]],[.$,f,~[y,.z]]]"
-        result = self.run_term(term)
+        # This machine-level fixture deliberately shares one y across the two sites.
+        f, p, y = (s.issue(name) for name in (b"f", b"p", b"y"))
+        body = s.record(b".binder", s.put(Fork(y, s.put(b".b"))), p)
+        fn = s.record(b".lambda", s.seq(p), s.put(Fork(s.put(b".*"), body)))
+        app = s.record(b".$", f, s.put(Fork(y, s.put(b".z"))))
+        term = s.record(b".binder", s.put(Fork(f, fn)), app)
+        result = m.run(term, trace=self.steps.append)
         (t, _, _), (tree, _, _), (a, e2, _), (b, e3, _), (_, _, _), (p, e4, _) = self.steps
         self.assertEqual([k for _, _, k in self.steps],
                          [(), (m.close(t, 0),), (), (), (m.close(b, e3),), ()])
@@ -203,13 +265,47 @@ class MachineTests(unittest.TestCase):
                           for t in (self.s[pair].left, self.s[pair].right)], [b".def", b".arg"])
         self.assertEqual([len(k) for _, _, k in self.steps], [0, 1, 2, 1, 0, 1, 0, 0])
 
-    def test_5_pending_bindings(self):
+    def test_5_free_x_keeps_its_identity(self):
         prefix = "[.binder,~[f,[.lambda,[p],~[.*,[.binder,~[x,.callee],p]]]],[.binder,~[q,x],"
-        self.assertEqual(self.fruit(self.run_term(prefix + "[.binder,~[x,.caller],[.$,f,q]]]]")),
-                         b".caller")
-        self.assertEqual(len(self.steps), 10)
-        self.assertEqual(self.fruit(self.run_term(prefix + "[.$,f,q]]]")), b".callee")
-        self.assertEqual(len(self.steps), 8)
+        for tail, count in (("[.binder,~[x,.caller],[.$,f,q]]]]", 10), ("[.$,f,q]]]", 8)):
+            with self.subTest(tail=tail):
+                result = self.run_term(prefix + tail)
+                self.assertEqual(len(self.steps), count)
+                x, site, _ = self.steps[3]
+                self.assertEqual(self.s[result], Closure(x, site))
+                ix = self.m.identity(x, site)
+                self.assertIsNone(self.m.lookup(ix, site)[0])
+
+    def test_5_choose_the_declaration_with_unique(self):
+        fresh = "[.$,[.intrinsic,.unique],{x}]"
+        for side in ("caller", "callee"):
+            with self.subTest(side=side):
+                b = "[.binder,~(x,.callee),p]"
+                v = "[.binder,~(x,.caller),[.$,f,q]]"
+                if side == "caller":
+                    v = "[.binder,~(c,~(k,.caller)),[.binder,c,[.$,f,q]]]"
+                else:
+                    b = "[.binder,~(c,~(k,.callee)),[.binder,c,p]]"
+                expr = (f"[.binder,~(k,{fresh}),[.binder,~(f,[.lambda,[p],~(.*,{b})]),"
+                        f"[.binder,~(q,k),{v}]]]")
+                answer = self.run_term(expr)
+                self.assertEqual(self.fruit(answer), b"." + side.encode())
+                self.assertEqual(len(self.steps), 14)
+                call_step = 11 if side == "caller" else 9
+                clause_step = 8 if side == "caller" else 11
+                _, clause_env, _ = self.steps[clause_step - 1]
+                binder, saved_env, _ = self.steps[clause_step]
+                _, rhs_env, (saved,) = self.steps[clause_step + 1]
+                self.assertEqual(self.s[saved], Closure(binder, saved_env))
+                self.assertEqual(rhs_env, clause_env)
+                body_env = self.steps[clause_step + 2][1]
+                self.assertEqual(self.s[body_env].left, saved_env)
+                q_value, = self.m.slots(self.s[self.steps[6][1]].right).values()
+                ix = self.m.identity(*self.m.read(q_value, 0))
+                caller = self.steps[call_step - 1][1]
+                callee = self.steps[-1][1]
+                self.assertEqual(self.m.lookup(ix, caller)[0], answer if side == "caller" else None)
+                self.assertEqual(self.m.lookup(ix, callee)[0], answer if side == "callee" else None)
 
     def test_6_extraction(self):
         m, s = self.m, self.s

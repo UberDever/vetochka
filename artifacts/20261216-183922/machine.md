@@ -21,6 +21,7 @@ to the selected body. Triage and case preparation read forks the same way.
 
 `.a` abbreviates `{.a}`. An application has no metadata. Other tagged
 trees may include metadata pairs followed by `.term` before the payload.
+The reader accepts both `~(a,b)` and the older `~[a,b]` used below.
 
 `>E, >t` selects control `t` in environment `E`. The store holds immutable
 cells. `C[E]{t}` names a closure in the store. `Lambda[E]{t}` is a distinct
@@ -35,6 +36,19 @@ An error aborts the run and discards both stacks.
 `[.id,{x},ix]` keeps the same issued identity `ix` throughout execution.
 Its state depends on the environment of this occurrence. Two calls can
 share the same body and see different states for the same `ix`.
+
+The [source reader](reader.py) distinguishes inline declarations from
+supplied clauses before execution.
+
+| Inline declaration | Supplied clause |
+|---|---|
+| `[.lambda,[x],row]` declares one fresh `x` shared by all case bodies. | `[.lambda,c,row]` reads the header through `c`. |
+| `[.binder,~(x,r),b]` declares a fresh `x` in `b`. The right-hand side `r` sees the outer scope. | `[.binder,c,b]` reads the pair through `c`. |
+
+In a split `~(l,r)` both names are fresh. Patterns keep the outer scope.
+In an ordinary value position, `[x]` and `~(x,r)` use the existing `x`.
+If no declaration is visible, `x` is a hole. [Trace 5](trace-5.md) uses
+this distinction to bind an identifier issued by `unique`.
 
 | State | Slot for `ix` | Meaning |
 |---|---|---|
@@ -452,7 +466,8 @@ an identifier returns it as data. `deliver` runs in the same step.
 
 ## Trace
 
-Both occurrences of `y` have the same issued identity. Start at `T`.
+These trees are already in the store. Both occurrences of `y` have the
+same issued identity. Start at `T`.
 `f >$ R` marks the active application `A`.
 
 ```text

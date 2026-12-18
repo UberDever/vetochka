@@ -1,7 +1,7 @@
-"""The unary v0 machine. Run python3 -B machine.py '[.$,[.lambda,[x],~[.*,x]],.a]'.
+"""The unary v0 machine. Run python3 -B machine.py '[.$,[.lambda,[x],~(.*,x)],.a]'.
 
     >>> m = Machine()
-    >>> tree = m.parse("[.$,[.lambda,[x],~[.*,x]],.a]")
+    >>> tree = m.parse("[.$,[.lambda,[x],~(.*,x)],.a]")
     >>> tag, (f, F), (a, E) = m.fields(tree, 0)
     >>> tag, F, E
     (b'.$', 0, 0)
@@ -18,14 +18,14 @@ The store belongs to the machine. The pure effect is implicit.
 from pathlib import Path
 import sys
 
-# Reuse only parsing and cell operations from the earlier experiment.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "20261213-175805"))
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent / "20261213-175805")]
 try:
     from cells import Abort, Cells, Closure, Fork, Lambda
     from packed import PackedStore
-    from syntax import parse, ParseError
+    from reader import lower, parse, ParseError
 finally:
-    sys.path.pop(0)
+    del sys.path[:2]
 
 
 class Machine:
@@ -36,26 +36,11 @@ class Machine:
         self.undefined = s.put(s.run_id + b"undefined")
 
     def parse(self, source):
-        """Read one v0 trace term. Repeated names abbreviate the same issued ID."""
-        s, names = self.s, {}
-
-        def tree(node):
-            match node:
-                case ("leaf",): return 0
-                case ("str" | "symbol", text): return s.put(text.encode())
-                case ("bytes", text): return s.put(bytes.fromhex(text))
-                case ("id", name):
-                    if name not in names:
-                        names[name] = s.issue(name.encode())
-                    return names[name]
-                case ("list", items): return s.seq(*map(tree, items))
-                case ("nyad", [l, r]): return s.put(Fork(tree(l), tree(r)))
-                case _: raise Abort("expected a v0 tree")
-
+        """Read one source tree with lexical declarations and free identifiers."""
         _, forms = parse(source)
         if len(forms) != 1:
             raise Abort("expected one tree")
-        return tree(forms[0])
+        return lower(self.s, forms[0])
 
     # 1-2. Only a closure changes the site of an ordinary subtree.
     def close(self, t, E):
@@ -356,7 +341,7 @@ if __name__ == "__main__":
 
     m = Machine()
     try:
-        tree = m.parse(sys.argv[1] if len(sys.argv) > 1 else "[.$,[.lambda,[x],~[.*,x]],.a]")
+        tree = m.parse(sys.argv[1] if len(sys.argv) > 1 else "[.$,[.lambda,[x],~(.*,x)],.a]")
         answer = m.run(tree, trace=trace)
         value = m.s[answer]
         print(f"r{answer} = {value}", m.s[value.value])

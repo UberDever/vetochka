@@ -6,11 +6,12 @@ Use the [eleven rules](machine.md#rules). Try each term before opening its trace
 - [2. Which child can I read?](#which-child-can-i-read)
 - [3. When does the application run?](#when-does-the-application-run)
 - [4. Which environment does a binder resume?](#which-environment-does-a-binder-resume)
-- [5. Which x wins?](#which-x-wins)
+- [5. Which x wins?](trace-5.md)
 - [6. What survives extraction?](#what-survives-extraction)
 
 Each exercise starts fresh. Uppercase names abbreviate store references.
-Within one exercise, repeated `x` means the same issued identity `ix`.
+Inline declarations in source get fresh identities. A machine trace can
+also start with an explicitly shared identity, as in exercises 4 and 6.
 `F >$ a` selects `[.$,F,a]`.
 
 Numbered lines start machine steps. Indented lines show work inside
@@ -265,6 +266,18 @@ Read the two children of the result separately.
 
 ## Which x wins?
 
+[Trace 5 with lexical declarations](trace-5.md) follows the free `x` in
+`q = x`. It stays a hole. To choose the [caller](trace-5.md#caller) or
+[callee](trace-5.md#callee), pass a clause through `c` using the result
+of one call to `unique`.
+
+<details>
+<summary>Earlier experiment with one identity shared across all three positions</summary>
+
+The following trees are already in the store. Every `x` below denotes
+the same issued identifier. Reading these spellings as fresh source
+declarations gives the [first run of the revised trace](trace-5.md#neither).
+
 ```text
 B = [.binder,~[x,.callee],p]
 L = [.lambda,[p],~[.*,B]]
@@ -357,10 +370,14 @@ The variant skips steps 5 and 6. Here `C6` saves `E3`. The other cells keep thei
 
 </details>
 
+</details>
+
 ## What survives extraction?
 
 Start with a case already in the store. Its template `C0` is the one
 rule 4 makes for the body of `[.lambda,[x],~[.*,x]]`.
+The binder below reuses the template's issued `x`. A separately authored
+inline declaration would have a fresh identity and leave the extracted hole open.
 
 ```text
 E1[0|x=nil]
