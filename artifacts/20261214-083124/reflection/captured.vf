@@ -1,5 +1,0 @@
-=[
-  i = unique({x}),
-  h = \[z] ~[i,z],
-  clauses = [~[i,.nine],~[o,h(.one)]]
-] [.binder, clauses, ~[i,o]]

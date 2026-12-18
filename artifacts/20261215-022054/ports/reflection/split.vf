@@ -1,7 +1,0 @@
-# Keep the invalid lambda tree in operand position until the selected path enters it.
-=[
-  copy = \[~[h,t]] ?[.fork] ~[h,t],
-  p = .outer
-] \[mode]
-    ?[.leaf] =[f = [.lambda, [p], ~[.*, p]]] .unused
-    ?[.fruit] =[g = copy([.lambda, [p], ~[.*, p]])] .unused

@@ -1,3 +1,0 @@
-# Generate a unary lambda which extracts a path from any compiled module.
-\[path] =[receiver = unique({self}), signature = [[receiver]]]
-    [.lambda, ~, signature, ~[[.*], [.$, receiver, path]]]

@@ -1,9 +1,0 @@
-=[
-  even = \[e,o,~[h,t]]
-    ?[.*,.*,.leaf] .even
-    ?[.*,.*,.fork] =[p = o(e), q = p(o)] q(t),
-  odd = \[e,o,~[h,t]]
-    ?[.*,.*,.leaf] .odd
-    ?[.*,.*,.fork] =[p = e(e), q = p(o)] q(t),
-  p = even(even)
-] p(odd)

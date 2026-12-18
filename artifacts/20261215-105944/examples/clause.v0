@@ -1,5 +1,0 @@
-[.binder, ~[x, [.$,[.intrinsic,.unique],{x}]],
-  [.binder, ~[b, ~[x,.a]],
-    [.binder, ~[u, [.binder,b,x]],
-      [.binder, ~[v, [.binder,b,~[x,.b]]],
-        ~[u,v]]]]]
