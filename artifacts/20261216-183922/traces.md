@@ -17,6 +17,8 @@ also start with an explicitly shared identity, as in exercises 4 and 6.
 Numbered lines start machine steps. Indented lines show work inside
 that step. Comments cite rules. `K` and `P` have their tops on the right.
 `P` starts and ends each step empty. `[]` *inside* `P` is an extraction block.
+When a run ends at a saved tree, a line marked `new run` explicitly
+selects it again. The host can do this with `m.run(saved)`.
 
 ## Does case order matter?
 
@@ -28,7 +30,8 @@ F = [.lambda,~[l,r],~[.fruit,B]]
 >0, F >$ .b   K=[]   P=[]
 ```
 
-Swap the cases of `G`. Then try `[.$,G,l]` in both orders.
+Inspect the returned tree, then run it once. Swap the cases of `G`.
+Then try `[.$,G,l]` in both orders.
 
 <details>
 <summary>Trace</summary>
@@ -40,9 +43,10 @@ Swap the cases of `G`. Then try `[.$,G,l]` in both orders.
    C1[E1]{B}
    >0, C0[0]{>.b}                  # 5,2  fruit
    E2[0|l=C0,r=undefined]          # 5,3  a fruit supplies only l
-   C2[E2]{B}                       # 5,2  copy B from C1 and enter C2
+   C2[E2]{B}                       # 5,11 return B with r still unread
 
-2  >E2, G >$ r           K=[]
+2  >0, >C2               K=[]      # 2    new run
+3  >E2, G >$ r           K=[]
    C3[E2]{r}                       # 5,1  closing r succeeds
    E3[E2|x=nil]                    # 4,3  prepare both cases of G
    C4[E3]{.safe}   C5[E3]{.other}
@@ -53,16 +57,14 @@ Swap the cases of `G`. Then try `[.$,G,l]` in both orders.
 
 Both orders stop before `G` selects a case. There is no call block for `x`.
 
-With `l` instead, step 2 closes `C3[E2]{l}` and continues from the shape check.
+With `l` instead, step 3 closes `C3[E2]{l}` and continues from the shape check.
 
 ```text
    >E2, C3[E2]{>l}
    P=[[l=C0,r=undefined]] -> []    # 7,8  l supplies C0
    >0, C0[0]{>.b}                  # 2,5  fruit
    E4[E2|x=C3]                     # 5,3  x gets the original C3
-   C6[E4]{.safe}                   # 5,2  .* comes first
-
-3  >E4, >.safe           K=[]      # 11,1 return C6
+   C6[E4]{.safe}                   # 5,11 .* comes first, return C6
 ```
 
 With `.fruit` first, copy `.other` from its template and return `.other`.
@@ -106,13 +108,10 @@ Change only the body of `D` from `a` to `b`. Where do the runs diverge?
    C2[E1]{R}
    >0, C1[0]{>~}                   # 5,2  leaf
    E2[0|l=undefined,r=undefined]   # 5,3  neither child exists
-   C3[E2]{R}                       # 5,2  copy R from C2
-
-3  >E2, >~[.safe,r]      K=[C0]
-   C3[E2]{R}                       # 11,1 return the pair as it stands
+   C3[E2]{R}                       # 5,11 return the pair as it stands
    E3[0|p=C3]                      # 6,3  pop C0 and bind p
 
-4  >E3, D >$ p           K=[]
+3  >E3, D >$ p           K=[]
    C4[E3]{p}                       # 5,1
    E4[E3|a=nil,b=nil]              # 4,3
    C5[E4]{a}
@@ -124,15 +123,15 @@ Change only the body of `D` from `a` to `b`. Where do the runs diverge?
    E6[E3|a=C6,b=C7]                # 5,3  parent of E4 is E3
    C8[E6]{a}                       # 5,2  copy a from C5
 
-5  >E6, >a               K=[]
+   >E6, >a                         # 11   read the result in this step
    P=[[a=C6,b=C7],[p=C3]] -> []   # 7,8
    >E5, C6[E5]{>.safe}             # 2,11 return C6
 ```
 
-With `b` in the template and its copy, step 5 reads the other child.
+With `b` in the template and its copy, step 3 reads the other child.
 
 ```text
-5  >E6, >b               K=[]
+   >E6, >b
    P=[[a=C6,b=C7],[p=C3]] -> []   # 7,8
    >E5, C7[E5]{>r}                 # 2
    P=[[],[l=undefined,r=undefined]]
@@ -168,7 +167,7 @@ What is the first result? Start another run with that result as control.
    E2[0|h=C2,t=C3]                 # 5,3
    C4[E2]{h}                       # 5,2
 
-2  >E2, >h               K=[]
+   >E2, >h                         # 11   read the result
    P=[[h=C2,t=C3]] -> []          # 7,8
    >0, C2[0]{>A}                   # 2,11 return C2 as data
 ```
@@ -186,7 +185,7 @@ The first run ends here. Start a new run at `C2`.
    E4[0|x=C5]                      # 5,3
    C7[E4]{x}                       # 5,2
 
-3  >E4, >x               K=[]
+   >E4, >x                         # 11   read the result
    P=[[x=C5]] -> []                # 7,8
    >0, C5[0]{>.ok}                 # 2,11 return C5
 ```
@@ -244,9 +243,7 @@ Read the two children of the result separately.
    P=[[x=C5],[f=F]] -> []          # 7,8
    >E3, C5[E3]{>.arg}              # 2,5  fruit
    E5[E1|p=C6]                     # 5,3  E1 is the parent of E2
-   C7[E5]{R}                       # 5,2  copy R from C3
-
-8  >E5, >~[x,p]          K=[]      # 11,1 return C7
+   C7[E5]{R}                       # 5,11 copy R from C3 and return C7
 ```
 
 `E1` and `E4` lie on separate paths. Reading through `C7` gives
@@ -332,15 +329,16 @@ Try again with `U = [.binder,~[q,x],A]`.
     >E3, C5[E3]{>.caller}   P=[]   # 9,2  x=C5 supplies a fruit
 
     E5[0|p=C6]                     # 5,3  p gets q as closed in E4
-    C7[E5]{B}                      # 5,2  copy B from C1
+    C7[E5]{B}                      # 5,11 copy B from C1 and return C7
 
- 8  >E5, >B              K=[]      # 6,1  push C7
+ 8  >0, >C7              K=[]      # 2    new run
+ 9  >E5, >B              K=[]      # 6,1  push C7
 
- 9  >E5, >.callee        K=[C7]
+10  >E5, >.callee        K=[C7]
     C8[E5]{.callee}                # 11,1
     E6[E5|x=C8]                    # 6,3  pop C7
 
-10  >E6, >p              K=[]
+11  >E6, >p              K=[]
     P=[[x=C8],[p=C6]]
     P=[[x=C8]]                     # 8    pop through p=C6
 
@@ -407,15 +405,16 @@ calls. Only the first input is a template.
    E3[E1|]                         # 10,3 right child already has E1
    C4[E3]{x}                       # 10   same x, extracted view
    E4[0|h=C3,t=C4]                 # 5,3
-   C5[E4]{B}                       # 5,2
+   C5[E4]{B}                       # 5,11 return the binder
 
-2  >E4, >B               K=[]      # 6,1  push C5
+2  >0, >C5               K=[]      # 2    new run
+3  >E4, >B               K=[]      # 6,1  push C5
 
-3  >E4, >.new            K=[C5]
+4  >E4, >.new            K=[C5]
    C6[E4]{.new}                    # 11,1
    E5[E4|x=C6]                     # 6,3  pop C5 and bind x
 
-4  >E5, >t               K=[]
+5  >E5, >t               K=[]
    P=[[x=C6],[h=C3,t=C4]] -> [[x=C6]]
    >E3, C4[E3]{>x}                 # 8,2  follow t
    P=[[x=C6],[],[x=nil]]

@@ -36,12 +36,16 @@ class Machine:
                 _, clause, _ = self.fields(t, E)
                 _, rhs = self.parts(*self.read(*clause, "clause"))
                 if self.trace: print(f"    push {saved}    # 6")
-                return (*rhs, K + (saved,))
+                return (*self.read(*rhs, "result"), K + (saved,))
+            case b".lambda":
+                return self.deliver(self.evaluate(t, E), K)
             case _:
-                u, D = self.read(t, E, "result")
-                return self.deliver(self.value(u, D), K)
+                return self.result(t, E, K)
 
-    def deliver(self, v, K):                         # 11. Return or resume a binder
+    def result(self, t, E, K):                       # 11. Follow an id, leave code as a tree
+        return self.deliver(self.close(*self.read(t, E, "result")), K)
+
+    def deliver(self, v, K):
         if not K:
             return v
         if self.trace: print(f"    pop {K[-1]}, receive {v}    # 11,6")
@@ -51,9 +55,7 @@ class Machine:
         i = self.identity(*self.read(*name))
         return self.move(body, site, E), self.extend(E, {i: v}), K[:-1]
 
-    def value(self, t, E):                           # 4. Prepare every case
-        if self.tag(t, E) != b".lambda":
-            return self.close(t, E)
+    def evaluate(self, t, E):                        # 4. Prepare every case
         _, header, *rows = self.fields(t, E)
         left, right = self.parts(*self.read(*header))
         i = self.identity(*self.read(*left))
@@ -79,12 +81,13 @@ class Machine:
             require(self.tag(*field) not in (b".$", b".binder"), "expected atomic fields")
         A = self.close(*a)
         g, G = self.read(*f)
-        if self.tag(g, G) == b".intrinsic":
+        tag = self.tag(g, G)
+        if tag == b".intrinsic":
             _, op = self.fields(g, G)
             require(self.read(*op)[0] == b".unique", "unknown intrinsic")
             name, _ = self.read(A, 0)
             return self.deliver(self.close(self.issue(name), 0), K)
-        fn = self.value(g, G)
+        fn = self.evaluate(g, G) if tag == b".lambda" else g
         require(isinstance(fn, Lambda), "expected lambda")
         _, _, *rows = self.fields(*self.S[fn])
         root, D = self.read(A, 0)
@@ -105,8 +108,8 @@ class Machine:
         else:
             args = [A if kind == b".fruit" else UNDEF, UNDEF]
         case = self.save(body, self.extend(parent, dict(zip(reserved, args))))
-        if self.trace: print(f"    install {case}    # 2")
-        return (*self.S[case], K)
+        if self.trace: print(f"    open {case} for return    # 5,2,11")
+        return self.result(case, 0, K)
 
     def lookup(self, i, E, P):                       # 7. Push up, scan oldest first
         start, marked = len(P), False
@@ -366,17 +369,18 @@ def unpack(t):
 
 
 EXAMPLES = {
-    # All eleven rules. Both free x occurrences have one identity. Step 5 carries its slot.
+    # Inspect the returned binder. Its left child is .binder.
     "1": """[.binder,
                ~(p,[.$,[.lambda,~(c,t),~(.fork,[.binder,c,t])],~(~(x,.ok),[x])]),
                [.$,[.lambda,~(l,r),~(.fork,l)],p]]""",
-    # A supplied header gives q the leaf. Replacing h by [k] in the lambda leaves a hole.
-    "2": """[.binder,~(k,[.$,[.intrinsic,.unique],{x}]),
-              [.binder,~(q,k),
-                [.binder,~(h,[k]),
-                  [.$,[.lambda,h,~(.fruit,.miss),~(.*,q)],~]]]]""",
-    # Triage reads r before .* can match. Replace r in the call with l to get .safe.
-    "3": "[.$,[.lambda,~(l,r),~(.fruit,[.$,[.lambda,[x],~(.*,.safe)],r])],.a]",
+    # Request p once with q = p. Now the left child is .ok. All eleven rules.
+    "2": """[.binder,
+               ~(p,[.$,[.lambda,~(c,t),~(.fork,[.binder,c,t])],~(~(x,.ok),[x])]),
+               [.binder,~(q,p),[.$,[.lambda,~(l,r),~(.fork,l)],q]]]""",
+    # Only q = p runs the saved call. Triage then reads undefined r before .*.
+    "3": """[.binder,
+               ~(p,[.$,[.lambda,~(l,r),~(.fruit,[.$,[.lambda,[x],~(.*,.safe)],r])],.a]),
+               [.binder,~(q,p),q]]""",
 }
 
 if __name__ == "__main__":

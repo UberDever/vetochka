@@ -1,7 +1,21 @@
 # The unary v0 machine
 
-Only binders push onto the continuation. A lambda call goes straight
-to the selected body. Triage and case preparation read forks the same way.
+Substitution completes a call. Its result is the selected body with
+its bindings. The body can itself be an application or a binder.
+Only binders push onto the continuation.
+
+Try the [standalone machine](../20261218-141148/cesk.py) with
+`python3 cesk.py -s 1` and `python3 cesk.py -s 2`. In both examples
+the first call binds `p` to `[.binder,c,t]` closed over `c` and `t`.
+
+```text
+first = [.lambda,~(l,r),~(.fork,l)]
+[.$,first,p]                      # inspect p, get .binder
+[.binder,~(q,p),[.$,first,q]]     # run p once, inspect q, get .ok
+```
+
+An application or binder tree can travel as data without `quote`.
+A library `force` can inspect each result and request another operation.
 
 ## Reading the notation
 
@@ -63,7 +77,7 @@ The leaf `~` is a value. Supplying it gives a binding.
 ### Operations
 
 Linked belongs to the case template. A call supplies every slot before
-entering the body. Extracting a reserved occurrence from the template
+returning the body. Extracting a reserved occurrence from the template
 exposes a hole with the same identity. Ordinary execution therefore
 has three outcomes when it resolves an identifier.
 
@@ -113,8 +127,8 @@ shape aborts. A later declaration cannot fill the missing argument.
 
 ## Rules
 
-Start at `step(t,0,[])`. One call gives the next `[t,E,K]` or the
-final value. The store and the pure effect `~` are implicit.
+Start at `step(t,0,[])`. One call gives the next `[t,E,K]` or a closed
+result. The store and the pure effect `~` are implicit.
 
 - `fn[args]` defines a function. The first matching `on[triage]` row wins.
 - Put multiple expressions in a `: ... ;;` block. The last expression
@@ -131,6 +145,7 @@ step = fn[t,E,K]:
     on[C[D]{u},.*,.*]        install(t,K)
     on[[.$,f,a],.*,.*]       apply(f,a,K)
     on[[.binder,c,b],.*,.*]  bind(t,E,c,K)
+    on[[.lambda,...],.*,.*]  deliver(evaluate(t,E),K)
     on[.*,.*,.*]             return(t,E,K)
 ;;
 ```
@@ -150,8 +165,8 @@ close = fn[t,E]:
 
 ### 2. Install and decompose
 
-`install` selects control. `open` takes a body and its site without
-reading the body. `parts` gives both children the site of their fork.
+`install` selects control. `open` reads a saved site without selecting
+control. `parts` gives both children the site of their fork.
 
 ```text
 install = fn[C[D]{u},K] [u,D,K]
@@ -269,7 +284,7 @@ call = fn[g,G,A,K]:
         slots = supply(keys(reserved),kind,A,[root,D])
         call-env = extend(parent,slots)
         case = C[call-env]{body}
-        install(case,K)
+        return(case,0,K)
     ;;
 
     on[[.lambda,...],.*,.*,.*]:
@@ -314,12 +329,16 @@ supply = fn[ids,kind,A,operand]:
 
 The clause's site `D` supplies the right-hand side and the declaration.
 The saved binder's environment `E` is the parent for the body.
+Read the right-hand side to select one operation. An identifier there
+can name a saved tree. Bind what that operation returns, then select
+the binder body. A nested binder has its own request.
 
 ```text
 bind = fn[t,E,[c,H],K]:
     saved = close(t,E)
     [~[x,rhs],D] = read(c,H,.clause)
-    [rhs,D,K ++ [saved]]
+    [t1,E1] = read(rhs,D,.result)
+    [t1,E1,K ++ [saved]]
 ;;
 
 resume = fn[C[E]{t},V,K]:
@@ -446,13 +465,7 @@ extract = fn[V]:
 ```text
 return = fn[t,E,K]:
     [u,D] = read(t,E,.result)
-    V = value(u,D)
-    deliver(V,K)
-;;
-
-value = fn[u,D]:
-    on[[.lambda,...],.*] evaluate(u,D)
-    on[.*,.*]            close(u,D)
+    deliver(close(u,D),K)
 ;;
 
 deliver = fn[V,K]:
@@ -461,8 +474,9 @@ deliver = fn[V,K]:
 ;;
 ```
 
-Only `step` executes an application or binder. Reaching either through
-an identifier returns it as data. `deliver` runs in the same step.
+Return follows an identifier at the root. It never calls `step` on
+the tree it finds. A returned lambda tree also stays a tree until
+selected for evaluation or used as a callee.
 
 ## Trace
 
@@ -496,15 +510,22 @@ Numbered lines start steps. `P` is empty between steps. Comments cite rules.
    >E2, C2[E2]{>R}        # 5,2  R is a fork
    C1[E1]{B}              # 5    .* selects C1 as the template
    E3[0|p=C2]             # 5,3  take parent 0 from E1, bind p to C2
-   C3[E3]{B}              # 5,2  copy B's reference from C1, enter C3
+   C3[E3]{B}              # 5,11 copy B's reference from C1 and return C3
+```
 
-4  >E3, >B       K=[]     # 6,1  reuse C3 and select .b
+The run ends with the binder tree `B`. Its clause has yet to run.
+Start a second run with `C3` as control.
 
-5  >E3, >.b      K=[C3]   # 11,1  close .b
+```text
+4  >0,  >C3      K=[]     # 2    install E3 and select B
+
+5  >E3, >B       K=[]     # 6,1  reuse C3 and select .b
+
+6  >E3, >.b      K=[C3]   # 11,1  close .b
    C4[E3]{.b}
    E4[E3|y=C4]            # 6,3  pop C3 and bind y
 
-6  >E4, >p       K=[]     # 11,7  climb E4 -> E3 -> 0
+7  >E4, >p       K=[]     # 11,7  climb E4 -> E3 -> 0
    P=[[y=C4],[p=C2]]
    P=[[y=C4]]             # 8  p supplies C2
    >E2, C2[E2]{>R}        # 2  cross C2 with y still pending

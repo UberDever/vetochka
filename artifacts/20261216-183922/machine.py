@@ -8,8 +8,7 @@
     >>> tag, header, *cases = m.fields(f, F)
     >>> tag, len(cases)
     (b'.lambda', 1)
-    >>> body, env, stack = m.step(tree, 0, ())
-    >>> m.s[m.step(body, env, stack)] == Closure(a, E)
+    >>> m.s[m.step(tree, 0, ())] == Closure(a, E)
     True
 
 A step returns (control, environment, continuation) or a final value ref.
@@ -227,7 +226,11 @@ class Machine:
             args = [self.extract(self.close(*child)) for child in self.parts(root, D)]
         env = self.extend(T.left, zip(ids, args))
         case = s.put(Closure(body.value, env))
-        return s[case].value, s[case].env, K
+        return self.result(case, 0, K)
+
+    # 11. Resolve a returned identifier without dispatching the resulting tree.
+    def result(self, t, E, K):
+        return self.deliver(self.close(*self.read(t, E, "result")), K)
 
     # 6, 11. Only binders wait for a result. Resume the saved binder at its body.
     def deliver(self, V, K):
@@ -317,13 +320,11 @@ class Machine:
         if tag == b".binder":
             _, clause, _ = self.fields(t, E)
             saved = self.close(t, E)
-            _, (rhs, D) = self.parts(*self.read(*clause, "clause"))
-            return rhs, D, K + (saved,)
-
-        # 11. Code reached through an identifier is returned as data.
-        u, D = self.read(t, E, "result")
-        V = self.evaluate(u, D) if self.tag(u, D) == b".lambda" else self.close(u, D)
-        return self.deliver(V, K)
+            _, rhs = self.parts(*self.read(*clause, "clause"))
+            return (*self.read(*rhs, "result"), K + (saved,))
+        if tag == b".lambda":
+            return self.deliver(self.evaluate(t, E), K)
+        return self.result(t, E, K)
 
     def run(self, tree, E=0, trace=None):
         state = (tree, E, ())

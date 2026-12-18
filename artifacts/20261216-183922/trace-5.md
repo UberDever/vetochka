@@ -1,12 +1,15 @@
 # Trace 5. Which x wins?
 
-| Declaration receiving the identity carried by `q` | Result |
+Each application of `f` returns the closed binder `B`. The table shows
+the result of a second request, `m.run(saved)`, on that binder.
+
+| Declaration receiving the identity carried by `q` | Second result |
 |---|---|
 | Neither | The original hole `[.id,{x},ix]` |
 | Caller | `.caller` |
 | Callee | `.callee` |
 
-Each run starts at `>0, >S` with empty `K` and `P`. Uppercase letters
+Each example starts at `>0, >S` with empty `K` and `P`. Uppercase letters
 abbreviate subtrees. Expand them before parsing. `P` shows pending
 blocks during a read, with the next block to pop on the right.
 
@@ -54,16 +57,17 @@ and `B` get fresh identities `iCaller` and `iCallee`.
     >E4, C6[E4]{>q}        P=[[iCaller=C5]]
     >E2, C3[E2]{>x}        P=[]       # iCaller misses ix. A hole has fork shape.
     E5[0|p=C6]                        # .* accepts the fork
-    C7[E5]{B}
+    C7[E5]{B}                         # return C7
 
- 8  >E5, >B                K=[]
+ 8  >0, >C7                K=[]       # new run
+ 9  >E5, >B                K=[]
     # save C7
 
- 9  >E5, >.callee          K=[C7]
+10  >E5, >.callee          K=[C7]
     C8[E5]{.callee}
     E6[E5|iCallee=C8]
 
-10  >E6, >p                K=[]
+11  >E6, >p                K=[]
     P=[[iCallee=C8],[p=C6]] -> [[iCallee=C8]]
     >E4, C6[E4]{>q}
     P=[[iCallee=C8],[iCaller=C5],[q=C3],[f=F]]
@@ -116,9 +120,10 @@ S = [.binder,~(k,G),T]
 
  5  >E3, >U                K=[]
     C5[E3]{U}
-
- 6  >E3, >k                K=[C5]
+    >E3, >k                           # select the RHS at its saved site
     >0, C2[0]{>X}          P=[[f=F]] -> []
+
+ 6  >0, >X                 K=[C5]
     E4[E3|q=C2]                       # q and k share C2
 
  7  >E4, >V                K=[]
@@ -145,16 +150,17 @@ S = [.binder,~(k,G),T]
     >0, C2[0]{>X}          P=[[ix=C9]]
     >E4, C9[E4]{>.caller}  P=[]       # triage sees a fruit
     E7[E1|p=C10]                      # p receives the original operand
-    C11[E7]{B}
+    C11[E7]{B}                        # return C11
 
-12  >E7, >B                K=[]
+12  >0, >C11               K=[]       # new run
+13  >E7, >B                K=[]
     # save C11
 
-13  >E7, >.callee          K=[C11]
+14  >E7, >.callee          K=[C11]
     C12[E7]{.callee}
     E8[E7|iCallee=C12]                # B declares its own x
 
-14  >E8, >p                K=[]
+15  >E8, >p                K=[]
     P=[[iCallee=C12],[p=C10],[k=C2]] -> [[iCallee=C12]]
     >E6, C10[E6]{>q}
     P=[[iCallee=C12],[ix=C9],[c=C7],[q=C2],[f=F],[k=C2]]
@@ -182,7 +188,7 @@ V = [.binder,~(x,.caller),A]
 
 Steps 1 through 6 have the same transitions with the new body `B`.
 At step 9 the caller has no binding for `ix`. Triage sees a hole.
-The callee supplies that identity in step 13.
+The callee supplies that identity in step 14.
 
 ```text
  7  >E4, >V                K=[]
@@ -198,26 +204,27 @@ The callee supplies that identity in step 13.
     >E5, C8[E5]{>q}        P=[[iCaller=C7]]
     >0, C2[0]{>X}          P=[]       # fork shape, .* matches
     E6[E1|p=C8]
-    C9[E6]{B}
+    C9[E6]{B}                         # return C9
 
-10  >E6, >B                K=[]
+10  >0, >C9                K=[]       # new run
+11  >E6, >B                K=[]
     # save C9
 
-11  >E6, >~(k,.callee)     K=[C9]
+12  >E6, >~(k,.callee)     K=[C9]
     C10[E6]{~(k,.callee)}
     E7[E6|c=C10]
 
-12  >E7, >D                K=[]
+13  >E7, >D                K=[]
     C11[E7]{D}
     >E6, C10[E6]{>~(k,.callee)}
 
-13  >E6, >.callee          K=[C11]
+14  >E6, >.callee          K=[C11]
     C12[E6]{.callee}
     >E6, >k
     >0, C2[0]{>X}          P=[[p=C8]] -> []
     E8[E7|ix=C12]
 
-14  >E8, >p                K=[]
+15  >E8, >p                K=[]
     P=[[ix=C12],[c=C10],[p=C8],[k=C2]] -> [[ix=C12],[c=C10]]
     >E5, C8[E5]{>q}
     P=[[ix=C12],[c=C10],[iCaller=C7]]

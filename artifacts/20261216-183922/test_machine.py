@@ -1,4 +1,6 @@
 """Run python3 -B -m unittest here. Each example uses a fresh store."""
+from pathlib import Path
+from runpy import run_path
 import unittest
 
 from machine import Abort, Cells, Closure, Fork, Lambda, Machine, PackedStore, parse
@@ -15,6 +17,11 @@ class MachineTests(unittest.TestCase):
     def run_term(self, source):
         self.steps.clear()
         return self.m.run(self.m.parse(source), trace=self.steps.append)
+
+    def advance(self, saved, tag):
+        self.assertIs(type(self.s[saved]), Closure)
+        self.assertEqual(self.m.fields(saved)[0], tag)
+        return self.m.run(saved, trace=self.steps.append)
 
     def fruit(self, result):
         return self.s[self.m.read(result, 0)[0]]
@@ -100,11 +107,11 @@ class MachineTests(unittest.TestCase):
     def test_metadata_values_and_list_children_stay_unread(self):
         body = "[.lambda,.source-id,r,.term,[x],~[.*,x]]"
         result = self.run_term(f"[.$,[.lambda,~[l,r],~[.fruit,{body}]],.b]")
-        self.assertIsInstance(self.s[result], Lambda)
+        self.assertIsInstance(self.s[self.advance(result, b".lambda")], Lambda)
         for arg in ("[r]", "[r,.a]", "[r,.a,.b]"):
             body = f"[.$,[.lambda,[x],~[.*,.safe]],{arg}]"
             term = f"[.$,[.lambda,~[l,r],~[.fruit,{body}]],.b]"
-            self.assertEqual(self.fruit(self.run_term(term)), b".safe")
+            self.assertEqual(self.fruit(self.advance(self.run_term(term), b".$")), b".safe")
 
     def test_reading_an_undefined_tag_or_declaration_aborts(self):
         m, s = self.m, self.s
@@ -202,6 +209,46 @@ class MachineTests(unittest.TestCase):
         self.assertEqual(m.run(s.record(b".$", fn, code)), code)
         self.assertEqual(self.fruit(m.run(code)), b".ok")
 
+    def test_substitution_returns_the_binder_tree(self):
+        call = "[.$,[.lambda,~(c,t),~(.fork,[.binder,c,t])],~(~(x,.ok),[x])]"
+        first = "[.lambda,~(l,r),~(.fork,l)]"
+        result = self.run_term(call)
+        self.assertEqual(self.m.fields(result)[0], b".binder")
+        self.assertEqual(len(self.steps), 1)
+        inspect = f"[.binder,~(p,{call}),[.$,{first},p]]"
+        self.assertEqual(self.fruit(self.run_term(inspect)), b".binder")
+        self.assertEqual([len(k) for _, _, k in self.steps], [0, 1, 0])
+        advance = f"[.binder,~(p,{call}),[.binder,~(q,p),[.$,{first},q]]]"
+        self.assertEqual(self.fruit(self.run_term(advance)), b".ok")
+        self.assertEqual([len(k) for _, _, k in self.steps], [0, 1, 0, 1, 2, 1, 0])
+
+    def test_each_binding_advances_one_saved_call(self):
+        # The third call needs the argument from the first call's environment.
+        last = "[.$,[.lambda,[b],~(.*,x)],~]"
+        middle = f"[.$,[.lambda,[a],~(.*,{last})],~]"
+        start = f"[.$,[.lambda,[x],~(.*,{middle})],.ok]"
+        for body in ("p", "[.binder,~(q,p),q]"):
+            result = self.run_term(f"[.binder,~(p,{start}),{body}]")
+            self.assertEqual(self.m.fields(result)[0], b".$")
+        term = f"[.binder,~(p,{start}),[.binder,~(q,p),[.binder,~(r,q),r]]]"
+        self.assertEqual(self.fruit(self.run_term(term)), b".ok")
+
+    def test_saved_application_requires_a_request(self):
+        # Extraction returns a call which the first binder stores, as is.
+        call = "[.$,[.lambda,~(h,t),~(.fork,h)],[[.$,[.lambda,[x],~(.*,x)],.ok]]]"
+        result = self.run_term(f"[.binder,~(p,{call}),p]")
+        self.assertEqual(self.m.fields(result)[0], b".$")
+        self.assertEqual(self.fruit(self.run_term(
+            f"[.binder,~(p,{call}),[.binder,~(q,p),q]]")), b".ok")
+
+    def test_returning_a_lambda_tree_does_not_prepare_its_header(self):
+        source = "[.$,[.lambda,[p],~(.*,[.lambda,[x],~(.bad,x)])],~]"
+        tree = self.run_term(source)
+        self.assertIs(type(self.s[tree]), Closure)
+        self.assertEqual(self.m.fields(tree)[0], b".lambda")
+        with self.assertRaisesRegex(Abort, "pattern"):
+            self.run_term(f"[.binder,~(p,{source}),[.binder,~(q,p),q]]")
+
     def test_main_trace(self):
         m, s = self.m, self.s
         # This machine-level fixture deliberately shares one y across the two sites.
@@ -210,10 +257,13 @@ class MachineTests(unittest.TestCase):
         fn = s.record(b".lambda", s.seq(p), s.put(Fork(s.put(b".*"), body)))
         app = s.record(b".$", f, s.put(Fork(y, s.put(b".z"))))
         term = s.record(b".binder", s.put(Fork(f, fn)), app)
-        result = m.run(term, trace=self.steps.append)
-        (t, _, _), (tree, _, _), (a, e2, _), (b, e3, _), (_, _, _), (p, e4, _) = self.steps
+        saved = m.run(term, trace=self.steps.append)
+        self.assertEqual(s[saved].value, body)
+        result = self.advance(saved, b".binder")
+        (t, _, _), (tree, _, _), (a, e2, _), install, (b, e3, _), _, (p, e4, _) = self.steps
+        self.assertEqual(install, (saved, 0, ()))
         self.assertEqual([k for _, _, k in self.steps],
-                         [(), (m.close(t, 0),), (), (), (m.close(b, e3),), ()])
+                         [(), (m.close(t, 0),), (), (), (), (saved,), ()])
         _, (header, _), (case, _) = m.fields(tree, 0)
         self.assertEqual((s[header].left, s[case].right), (p, b))
         _, (f, _), (pair, _) = m.fields(a, e2)
@@ -232,12 +282,14 @@ class MachineTests(unittest.TestCase):
                                ("~[.fruit,.other],~[.*,.safe]", b".other")):
             def term(arg):
                 return f"[.$,[.lambda,~[l,r],~[.fruit,[.$,[.lambda,[x],{rows}],{arg}]]],.b]"
+            saved = self.run_term(term("r"))
             with self.assertRaisesRegex(Abort, "undefined r"):
-                self.run_term(term("r"))
-            self.assertEqual(len(self.steps), 2)
-            self.assertEqual(self.fruit(self.run_term(term("l"))), expected)
+                self.advance(saved, b".$")
+            self.assertEqual(len(self.steps), 3)
+            self.assertEqual(self.fruit(self.advance(self.run_term(term("l")), b".$")), expected)
             for operand in ("~[r,.safe]", "~[.safe,r]", "z", "~"):
-                self.assertEqual(self.fruit(self.run_term(term(operand))), b".safe")
+                saved = self.run_term(term(operand))
+                self.assertEqual(self.fruit(self.advance(saved, b".$")), b".safe")
 
     def test_2_missing_child(self):
         prefix = "[.binder,~[p,[.$,[.lambda,~[l,r],~[.leaf,~[.safe,r]]],~]],"
@@ -246,15 +298,14 @@ class MachineTests(unittest.TestCase):
         self.assertEqual(self.fruit(self.run_term(term("a"))), b".safe")
         with self.assertRaisesRegex(Abort, "undefined r"):
             self.run_term(term("b"))
-        self.assertEqual(len(self.steps), 5)
+        self.assertEqual(len(self.steps), 3)
 
     def test_3_returning_an_application(self):
         code = "[.$,[.lambda,[x],~[.*,x]],.ok]"
         result = self.run_term(f"[.$,[.lambda,~[h,t],~[.fork,h]],[{code}]]")
-        self.assertEqual(len(self.steps), 2)
-        self.assertEqual(self.m.fields(self.s[result].value, 0)[0], b".$")
-        self.assertEqual(self.fruit(self.m.run(result, trace=self.steps.append)), b".ok")
-        self.assertEqual(len(self.steps), 5)
+        self.assertEqual(len(self.steps), 1)
+        self.assertEqual(self.fruit(self.advance(result, b".$")), b".ok")
+        self.assertEqual(len(self.steps), 3)
 
     def test_4_definition_and_caller(self):
         term = ("[.binder,~[f,[.binder,~[x,.def],[.lambda,[p],~[.*,~[x,p]]]]],"
@@ -263,14 +314,16 @@ class MachineTests(unittest.TestCase):
         pair, env = self.m.read(answer, 0)
         self.assertEqual([self.s[self.m.read(t, env)[0]]
                           for t in (self.s[pair].left, self.s[pair].right)], [b".def", b".arg"])
-        self.assertEqual([len(k) for _, _, k in self.steps], [0, 1, 2, 1, 0, 1, 0, 0])
+        self.assertEqual([len(k) for _, _, k in self.steps], [0, 1, 2, 1, 0, 1, 0])
 
     def test_5_free_x_keeps_its_identity(self):
         prefix = "[.binder,~[f,[.lambda,[p],~[.*,[.binder,~[x,.callee],p]]]],[.binder,~[q,x],"
-        for tail, count in (("[.binder,~[x,.caller],[.$,f,q]]]]", 10), ("[.$,f,q]]]", 8)):
+        for tail, count in (("[.binder,~[x,.caller],[.$,f,q]]]]", 7), ("[.$,f,q]]]", 5)):
             with self.subTest(tail=tail):
-                result = self.run_term(prefix + tail)
+                saved = self.run_term(prefix + tail)
                 self.assertEqual(len(self.steps), count)
+                result = self.advance(saved, b".binder")
+                self.assertEqual(len(self.steps), count + 4)
                 x, site, _ = self.steps[3]
                 self.assertEqual(self.s[result], Closure(x, site))
                 ix = self.m.identity(x, site)
@@ -288,11 +341,13 @@ class MachineTests(unittest.TestCase):
                     b = "[.binder,~(c,~(k,.callee)),[.binder,c,p]]"
                 expr = (f"[.binder,~(k,{fresh}),[.binder,~(f,[.lambda,[p],~(.*,{b})]),"
                         f"[.binder,~(q,k),{v}]]]")
-                answer = self.run_term(expr)
-                self.assertEqual(self.fruit(answer), b"." + side.encode())
-                self.assertEqual(len(self.steps), 14)
+                saved_body = self.run_term(expr)
                 call_step = 11 if side == "caller" else 9
-                clause_step = 8 if side == "caller" else 11
+                self.assertEqual(len(self.steps), call_step)
+                answer = self.advance(saved_body, b".binder")
+                self.assertEqual(self.fruit(answer), b"." + side.encode())
+                self.assertEqual(len(self.steps), 15)
+                clause_step = 8 if side == "caller" else 12
                 _, clause_env, _ = self.steps[clause_step - 1]
                 binder, saved_env, _ = self.steps[clause_step]
                 _, rhs_env, (saved,) = self.steps[clause_step + 1]
@@ -317,7 +372,8 @@ class MachineTests(unittest.TestCase):
         def split(slot):
             env = m.extend(0, [(m.identity(x, 0), slot)])
             case = s.put(Fork(s.put(b".*"), m.close(x, env)))
-            return m.run(s.record(b".$", fn, case))
+            saved = m.run(s.record(b".$", fn, case))
+            return self.advance(saved, b".binder")
 
         self.assertEqual(self.fruit(split(m.nil)), b".new")
         with self.assertRaisesRegex(Abort, "undefined x"):
@@ -327,6 +383,17 @@ class MachineTests(unittest.TestCase):
 
 class PackedTests(MachineTests):
     store = PackedStore
+
+
+class StandaloneExamples(unittest.TestCase):
+    def test_examples(self):
+        demo = run_path(str(Path(__file__).resolve().parents[1] / "20261218-141148" / "cesk.py"))
+        for number, expected in (("1", b".binder"), ("2", b".ok")):
+            m = demo["Machine"]()
+            answer = m.run(demo["EXAMPLES"][number])
+            self.assertEqual(m.S[answer][0], expected)
+        with self.assertRaisesRegex(demo["Abort"], "undefined r"):
+            demo["Machine"]().run(demo["EXAMPLES"]["3"])
 
 
 if __name__ == "__main__":
