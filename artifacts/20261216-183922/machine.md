@@ -156,15 +156,20 @@ parts = fn[t,E]:
 move = fn[t,from,to] if(from == to): t ;; .else: close(t,from) ;;
 ```
 
-A tagged pattern on `t` at `E` uses `fields(t,E)`. Follow the tag and
-required list tails with `read` (8) in `.field` mode. Skip metadata.
-The fields keep their sites. A raw fork pattern `~[l,r]` gives bare
-references.
+[`fields(t,E)`](machine.py) reads a tagged list. Read the tag and list
+tails in `.field` mode (8). Skip metadata. Each remaining element keeps
+its reference and the environment of the list cell that supplied it.
+The tag tells the caller how to unpack the result.
 
 ```text
-# When both fields come from E
-fields([.$,f,a],E) = [.$,[f,E],[a,E]]
+fields([.$,f,a],E)                 = [.$,[f,E],[a,E]]
+fields([.lambda,[x],~[.*,x]],E)    = [.lambda,[[x],E],[~[.*,x],E]]
+fields([.binder,~[x,r],b],E)       = [.binder,[~[x,r],E],[b,E]]
+fields(~[.$,~[f,C[D]{[a]}]],E)     = [.$,[f,E],[a,D]]
 ```
+
+The last line crosses `C[D]` after `f`. Only `a` comes from `D`.
+A raw fork pattern `~[l,r]` gives bare references.
 
 Keep metadata and unchanged fields when rebuilding. If a tail came
 from another site, `move` that tail once at its root.

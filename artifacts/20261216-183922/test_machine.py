@@ -1,0 +1,237 @@
+"""Run python3 -B -m unittest here. Each example uses a fresh store."""
+import unittest
+
+from machine import Abort, Cells, Closure, Fork, Lambda, Machine, PackedStore
+
+
+class MachineTests(unittest.TestCase):
+    store = Cells
+
+    def setUp(self):
+        self.s = self.store()
+        self.m = Machine(self.s)
+        self.steps = []
+
+    def run_term(self, source):
+        self.steps.clear()
+        return self.m.run(self.m.parse(source), trace=self.steps.append)
+
+    def fruit(self, result):
+        return self.s[self.m.read(result, 0)[0]]
+
+    def test_fields(self):
+        m, s = self.m, self.s
+        tree = m.parse("[.$,[.lambda,[x],~[.*,x]],.a]")
+        _, fn, arg = s.items(tree)
+        _, header, row = s.items(fn)
+        self.assertEqual(m.fields(tree, 0), (b".$", (fn, 0), (arg, 0)))
+        self.assertEqual(m.fields(fn, 0), (b".lambda", (header, 0), (row, 0)))
+        self.assertNotIn(Closure(arg, 0), s.refs)
+
+    def test_fields_cross_a_tail_without_reading_the_operand(self):
+        m, s = self.m, self.s
+        op, end, x = (s.issue(name) for name in (b"op", b"tail", b"x"))
+        site = m.extend(0, [(m.identity(x, 0), m.undefined)])
+        outer = m.extend(0, [(m.identity(op, 0), m.close(s.put(b".$"), 0)),
+                             (m.identity(end, 0), m.close(s.seq(x), site))])
+        fn = m.parse("[.lambda,[a],~[.*,.safe]]")
+        tree = s.put(Fork(op, s.put(Fork(fn, end))))
+        self.assertEqual(m.fields(tree, outer), (b".$", (fn, outer), (x, site)))
+        with self.assertRaisesRegex(Abort, "undefined x"):
+            m.step(tree, outer, ())
+
+    def test_metadata_values_and_list_children_stay_unread(self):
+        body = "[.lambda,.source-id,r,.term,[x],~[.*,x]]"
+        result = self.run_term(f"[.$,[.lambda,~[l,r],~[.fruit,{body}]],.b]")
+        self.assertIsInstance(self.s[result], Lambda)
+        for arg in ("[r]", "[r,.a]", "[r,.a,.b]"):
+            body = f"[.$,[.lambda,[x],~[.*,.safe]],{arg}]"
+            term = f"[.$,[.lambda,~[l,r],~[.fruit,{body}]],.b]"
+            self.assertEqual(self.fruit(self.run_term(term)), b".safe")
+
+    def test_reading_an_undefined_tag_or_declaration_aborts(self):
+        m, s = self.m, self.s
+        x = s.issue(b"x")
+        env = m.extend(0, [(m.identity(x, 0), m.undefined)])
+        tree = s.seq(x, s.put(b".a"), s.put(b".b"))
+        with self.assertRaisesRegex(Abort, "undefined x"):
+            m.fields(tree, env)
+        with self.assertRaisesRegex(Abort, "undefined x"):
+            m.run(s.record(b".binder", s.put(Fork(x, 0)), 0), env)
+        with self.assertRaisesRegex(Abort, "undefined x"):
+            m.run(s.record(b".$", x, 0), env)
+
+    def test_computed_lambda_fields_remain_at_their_sites(self):
+        m, s = self.m, self.s
+        tag, key, end, header, pat, x, tail = (
+            s.issue(name) for name in (b"tag", b"key", b"end", b"h", b"pat", b"x", b"tail"))
+
+        def env(*entries):
+            return m.extend(0, [(m.identity(i, 0), m.close(v, 0)) for i, v in entries])
+
+        inside = env((key, s.put(b".source-id")), (end, s.put(b".term")),
+                     (header, s.seq(x)), (pat, s.put(b".fruit")))
+        meta = (key, s.put(b"source"), end)
+        row = s.put(Fork(pat, x))
+        suffix = m.close(s.seq(*meta, header, row), inside)
+        outer = env((tag, s.put(b".lambda")), (tail, suffix),
+                    (header, 0), (pat, s.put(b".leaf")))
+        tree = s.put(Fork(tag, tail))
+        self.assertEqual(m.fields(tree, outer), (b".lambda", (header, inside), (row, inside)))
+        fn = m.run(tree, outer)
+        self.assertEqual(s[fn].env, outer)
+        rebuilt = s[s[fn].value]
+        self.assertEqual(rebuilt.left, tag)
+        saved = s[rebuilt.right]
+        self.assertEqual(saved.env, inside)
+        *prefix, case = s.items(saved.value)
+        self.assertEqual(prefix, [*meta, header])
+        self.assertEqual(s[case].left, pat)
+        self.assertEqual(s[s[case].right].value, x)
+        for arg in (b".first", b".second"):
+            self.assertEqual(self.fruit(m.run(s.record(b".$", fn, s.put(arg)))), arg)
+        self.assertEqual(m.lookup(m.identity(x, 0), s[s[case].right].env)[0], m.nil)
+
+    def test_computed_identity(self):
+        m, s = self.m, self.s
+        fresh = "[.$,[.intrinsic,.unique],{x}]"
+        a, b = self.run_term(fresh), self.run_term(fresh)
+        self.assertNotEqual(m.identity(*m.read(a, 0)), m.identity(*m.read(b, 0)))
+        self.assertEqual(s[a].env, 0)
+        term = ("[.binder,~[kind,.id],[.binder,~[i," + fresh + "],"
+                "[.binder,~[tail,[.$,[.lambda,~[l,r],~[.fork,r]],i]],"
+                "[.binder,~[i,.ok],~[kind,tail]]]]]")
+        self.assertEqual(self.fruit(self.run_term(term)), b".ok")
+
+    def test_fields_reject_bad_inputs(self):
+        for tree in ("~", ".x", "[.id,{x}]", "[.$,f]", "[.$,f,.a,.b]",
+                     "[.$,.source-id,.p,.term,f,.a]", "[.lambda,[x]]",
+                     "[.binder,~[x,.a]]", "[.intrinsic,.unique,.extra]"):
+            with self.subTest(tree=tree), self.assertRaises(Abort):
+                self.m.fields(self.m.parse(tree))
+
+    def test_abort(self):
+        for tree in ("[.id,{x},{fake}]", "[.lambda,[~],~[.*,.unused]]",
+                     "[.lambda,~[x,x],~[.*,.unused]]", "[.lambda,[x],~[.fork,x]]",
+                     "[.lambda,[x],~[.*,x],~[.bad,x]]", "[.$,missing,~]",
+                     "[.$,[.lambda,[x],~[.leaf,x]],.a]", "[.$,f,[.$,g,.a]]",
+                     "[.$,[.lambda,[x],~[.*,x]],[.binder,~[a,.a],a]]",
+                     "[.$,[.intrinsic,.unique],~{ff}]",
+                     "[.binder,~[x,.outer],[.lambda,[x],~[.*,x]]]"):
+            with self.subTest(tree=tree), self.assertRaises(Abort):
+                self.run_term(tree)
+
+    def test_binder_uses_supplied_clause_then_resumes_in_its_own_environment(self):
+        source = "[.binder,~[c,~[x,y]],[.binder,~[y,.ok],[.binder,c,x]]]"
+        self.assertEqual(self.fruit(self.run_term(source)), b".ok")
+
+    def test_only_a_clause_carries_marked_values(self):
+        m, s = self.m, self.s
+        p, x, y = (s.issue(name) for name in (b"p", b"x", b"y"))
+        ip, ix, iy = (m.identity(i, 0) for i in (p, x, y))
+        pair = s.put(Fork(x, y))
+        base = m.extend(0, [(ip, m.close(pair, 0))])
+        value = m.close(s.put(b".y"), 0)
+        inner = m.extend(base, [(ix, m.nil), (iy, value)])
+        env = m.extend(inner, [])
+        self.assertEqual(m.read(p, env, "field"), (pair, 0))
+        self.assertEqual(m.read(p, env, "result"), (pair, 0))
+        self.assertEqual(m.read(p, env, "clause"), (pair, m.extend(0, [(iy, value)])))
+
+    def test_closure_over_code_is_an_operand(self):
+        m, s = self.m, self.s
+        code = m.close(m.parse("[.$,[.lambda,[x],~[.*,x]],.ok]"), 0)
+        fn = m.parse("[.lambda,[t],~[.*,t]]")
+        self.assertEqual(m.run(s.record(b".$", fn, code)), code)
+        self.assertEqual(self.fruit(m.run(code)), b".ok")
+
+    def test_main_trace(self):
+        m, s = self.m, self.s
+        term = "[.binder,~[f,[.lambda,[p],~[.*,[.binder,~[y,.b],p]]]],[.$,f,~[y,.z]]]"
+        result = self.run_term(term)
+        (t, _, _), (tree, _, _), (a, e2, _), (b, e3, _), (_, _, _), (p, e4, _) = self.steps
+        self.assertEqual([k for _, _, k in self.steps],
+                         [(), (m.close(t, 0),), (), (), (m.close(b, e3),), ()])
+        _, (header, _), (case, _) = m.fields(tree, 0)
+        self.assertEqual((s[header].left, s[case].right), (p, b))
+        _, (f, _), (pair, _) = m.fields(a, e2)
+        fn, _ = m.read(f, e2)
+        self.assertIsInstance(s[fn], Lambda)
+        original, _ = m.lookup(m.identity(p, e3), e3)
+        self.assertEqual(s[original], Closure(pair, e2))
+        self.assertEqual(s[result].value, pair)
+        self.assertEqual(s[s[result].env], Fork(e2, s[e4].right))
+        y = s[pair].left
+        self.assertEqual(m.read(y, e2)[0], y)
+        self.assertEqual(s[m.read(y, s[result].env)[0]], b".b")
+
+    def test_1_shape_before_wildcard(self):
+        for rows, expected in (("~[.*,.safe],~[.fruit,.other]", b".safe"),
+                               ("~[.fruit,.other],~[.*,.safe]", b".other")):
+            def term(arg):
+                return f"[.$,[.lambda,~[l,r],~[.fruit,[.$,[.lambda,[x],{rows}],{arg}]]],.b]"
+            with self.assertRaisesRegex(Abort, "undefined r"):
+                self.run_term(term("r"))
+            self.assertEqual(len(self.steps), 2)
+            self.assertEqual(self.fruit(self.run_term(term("l"))), expected)
+            for operand in ("~[r,.safe]", "~[.safe,r]", "z", "~"):
+                self.assertEqual(self.fruit(self.run_term(term(operand))), b".safe")
+
+    def test_2_missing_child(self):
+        prefix = "[.binder,~[p,[.$,[.lambda,~[l,r],~[.leaf,~[.safe,r]]],~]],"
+        def term(child):
+            return prefix + f"[.$,[.lambda,~[a,b],~[.fork,{child}]],p]]"
+        self.assertEqual(self.fruit(self.run_term(term("a"))), b".safe")
+        with self.assertRaisesRegex(Abort, "undefined r"):
+            self.run_term(term("b"))
+        self.assertEqual(len(self.steps), 5)
+
+    def test_3_returning_an_application(self):
+        code = "[.$,[.lambda,[x],~[.*,x]],.ok]"
+        result = self.run_term(f"[.$,[.lambda,~[h,t],~[.fork,h]],[{code}]]")
+        self.assertEqual(len(self.steps), 2)
+        self.assertEqual(self.m.fields(self.s[result].value, 0)[0], b".$")
+        self.assertEqual(self.fruit(self.m.run(result, trace=self.steps.append)), b".ok")
+        self.assertEqual(len(self.steps), 5)
+
+    def test_4_definition_and_caller(self):
+        term = ("[.binder,~[f,[.binder,~[x,.def],[.lambda,[p],~[.*,~[x,p]]]]],"
+                "[.binder,~[x,.arg],[.$,f,x]]]")
+        answer = self.run_term(term)
+        pair, env = self.m.read(answer, 0)
+        self.assertEqual([self.s[self.m.read(t, env)[0]]
+                          for t in (self.s[pair].left, self.s[pair].right)], [b".def", b".arg"])
+        self.assertEqual([len(k) for _, _, k in self.steps], [0, 1, 2, 1, 0, 1, 0, 0])
+
+    def test_5_pending_bindings(self):
+        prefix = "[.binder,~[f,[.lambda,[p],~[.*,[.binder,~[x,.callee],p]]]],[.binder,~[q,x],"
+        self.assertEqual(self.fruit(self.run_term(prefix + "[.binder,~[x,.caller],[.$,f,q]]]]")),
+                         b".caller")
+        self.assertEqual(len(self.steps), 10)
+        self.assertEqual(self.fruit(self.run_term(prefix + "[.$,f,q]]]")), b".callee")
+        self.assertEqual(len(self.steps), 8)
+
+    def test_6_extraction(self):
+        m, s = self.m, self.s
+        fn = m.parse("[.lambda,~[h,t],~[.fork,[.binder,~[x,.new],t]]]")
+        _, _, (row, _) = m.fields(fn)
+        _, (clause, _), _ = m.fields(s[row].right)
+        x = s[clause].left
+
+        def split(slot):
+            env = m.extend(0, [(m.identity(x, 0), slot)])
+            case = s.put(Fork(s.put(b".*"), m.close(x, env)))
+            return m.run(s.record(b".$", fn, case))
+
+        self.assertEqual(self.fruit(split(m.nil)), b".new")
+        with self.assertRaisesRegex(Abort, "undefined x"):
+            split(m.undefined)
+        self.assertEqual(self.fruit(split(m.close(s.put(b".old"), 0))), b".old")
+
+
+class PackedTests(MachineTests):
+    store = PackedStore
+
+
+if __name__ == "__main__":
+    unittest.main()
