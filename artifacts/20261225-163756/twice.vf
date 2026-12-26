@@ -1,0 +1,507 @@
+# Run from here with python3 -B ../20261225-161819/v0.py < twice.vf
+#
+# The macro receives the VF syntax of f(x), before guest name resolution.
+# The resulting [.$, f, [.$, f, x]] is vmeta syntax for f(f(x)).
+# This file runs trusted source. The macro itself is executable v0.
+=[source, {
+    macro[twice,
+        \(call)
+            =[stop, [.intrinsic, [~], .terminate]]
+            =[bad, \(u) stop(.expectedCall)]
+            =[tail, ?(bad, \(l,r) r, bad)]
+            =[head, ?(bad, \(l,r) l, bad)]
+            =[eq, [.intrinsic, [~], .fruit_eq]]
+            =[asWord, ?(\(u) .other, \(l,r) .other, \(w) w)]
+            =[tag, head(call)]
+            =[word, asWord(tag)]
+            =[diff, eq(~(word,.$))]
+            =[require, ?(\(u) ~,bad,bad)]
+            =[check, require(diff)]
+            =[verified, check]
+            =[fields, tail(call)]
+            =[f, head(fields)]
+            [.$, f, call],
+
+        let[push, fn[x, ~(.tick, x)],
+            twice(push([.end]))]]
+}]
+
+# Expected expansion
+# let[push, fn[x, ~(.tick, x)], push(push([.end]))]
+# Expected result
+# [.tick, .tick, .end]
+
+# Driver. macro[name, transformer, program] is a local convention.
+# The transformer is a unary v0 lambda with a binder body. The compiler
+# at the end of the file receives its output without a second parse.
+=[main, \(compileTree)
+=[term_parse, [.intrinsic, [~], .term_parse]]
+=[eq, [.intrinsic, [~], .fruit_eq]]
+=[halt, [.intrinsic, [~], .terminate]]
+=[invalid, \(u) halt(.invalidSyntax)]
+=[first, ?(invalid, \(l,r) l, invalid)]
+=[rest, ?(invalid, \(l,r) r, invalid)]
+=[third, \(node)
+    =[a, rest(node)]
+    =[b, rest(a)]
+    first(b)]
+=[parsed, term_parse(source)]
+=[readArgs, third(parsed)]
+=[args, readArgs]
+=[name, first(args)]
+=[readName, third(name)]
+=[spelling, readName]
+=[definition, rest(args)]
+=[transform, first(definition)]
+=[bodies, rest(definition)]
+=[program, first(bodies)]
+=[extra, rest(bodies)]
+=[end, ?(\(u) ~,invalid,invalid)]
+=[checked, end(extra)]
+=[done, checked]
+
+# A failed tag check gives .no. Byte equality gives ~ on success.
+=[ignore, \(u) .other]
+=[word, ?(ignore,ignore,\(x) x)]
+=[tagOfNode, ?(ignore,\(h,t) word(h),ignore)]
+=[checkTag, \(node) \(expected)
+    =[read, tagOfNode(node)]
+    =[tag, read]
+    eq(~(tag,expected))]
+=[require, ?(\(u) ~,invalid,invalid)]
+=[checkRoot, checkTag(parsed)]
+=[checkCall, checkRoot(.$)]
+=[isCall, checkCall]
+=[ok, require(isCall)]
+=[verified, ok]
+=[getNameTag, checkTag(name)]
+=[nameTest, getNameTag(.id)]
+=[diff, nameTest]
+=[ok, require(diff)]
+=[verified, ok]
+=[rootFields, rest(parsed)]
+=[rootName, first(rootFields)]
+=[checkKeyword, checkTag(rootName)]
+=[keywordTest, checkKeyword(.id)]
+=[diff, keywordTest]
+=[ok, require(diff)]
+=[verified, ok]
+=[getWord, third(rootName)]
+=[keyword, getWord]
+=[compare, eq(~(keyword,{macro}))]
+=[ok, require(compare)]
+=[verified, ok]
+
+# Only rewrite a call whose callee is the named identifier. This macro
+# reserves its spelling in operator position throughout the guest body.
+=[no, \(u) .no]
+=[isMacro, \(fields)
+    =[op, first(fields)]
+    =[check, checkTag(op)]
+    =[job, check(.id)]
+    =[diff, job]
+    =[compareName, \(u)
+        =[getName, third(op)]
+        =[text, getName]
+        eq(~(text,spelling))]
+    =[select, ?(compareName,invalid,no)]
+    =[step, select(diff)]
+    =[answer, step] answer]
+
+# Walk only the guest body, bottom up. Keep the v0 lambda intact.
+=[walk, \(self) \(node)
+    =[visit, self(self)]
+    =[same, \(u) u]
+    =[fork, \(h,t)
+        =[left, visit(h)]
+        =[x, left]
+        =[right, visit(t)]
+        =[y, right]
+        =[rebuilt, ~(x,y)]
+        =[keep, \(u) rebuilt]
+        =[rewrite, \(u)
+            =[operands, rest(y)]
+            =[call, first(operands)]
+            =[work, transform(call)]
+            =[generated, work] generated]
+        =[onCall, \(u)
+            =[test, isMacro(y)]
+            =[diff, test]
+            =[pick, ?(rewrite,invalid,keep)]
+            =[step, pick(diff)]
+            =[out, step] out]
+        =[tag, word(x)]
+        =[diff, eq(~(tag,.$))]
+        =[select, ?(onCall,invalid,keep)]
+        =[job, select(diff)]
+        =[out, job] out]
+    =[case, ?(same,fork,same)]
+    =[step, case(node)]
+    =[out, step] out]
+=[expand, walk(walk)]
+=[job, expand(program)]
+=[expanded, job]
+
+# Run the generated closure with an empty lexical stack.
+=[build, compileTree(expanded)]
+=[code, build]
+=[run, code(~)]
+=[result, run]
+
+# Guest cons cells wrap their fields. Unwrap the list for display.
+=[unpack, \(self) \(xs)
+    =[item, \(flag,fields)
+        =[h, first(fields)]
+        =[t, rest(fields)]
+        =[again, self(self)]
+        =[work, again(t)]
+        =[tail, work] ~(h,tail)]
+    =[select, ?(\(u) ~,item,invalid)]
+    =[job, select(xs)]
+    =[out, job] out]
+=[unlist, unpack(unpack)]
+=[read, unlist(result)]
+=[answer, read]
+[.expanded, expanded, .result, answer]]
+
+# Compile the rewritten tree directly. The library below is in this file
+# so the only external dependency is the ordinary experimental v0 machine.
+=[compileTree,
+=[equal, [.intrinsic, [~], .fruit_eq]]
+=[stop, [.intrinsic, [~], .terminate]]
+=[bad, \(u) stop(.badData)]
+=[head, ?(bad, \(h,t) h, bad)]
+=[tail, ?(bad, \(h,t) t, bad)]
+
+# Tie a recursive procedure whose call returns a binder.
+# No recursive declarations in v0. Each use of self builds the next function.
+=[tie, \(self) \(build) \(arg)
+    =[again, self(self)]
+    =[recur, again(build)]
+    =[fn, build(recur)]
+    =[job, fn(arg)]
+    =[out, job] out]
+=[fix, tie(tie)]
+
+# Project by a unary offset. Each leading fork means "skip one".
+=[pickStep, \(pick) \(request)
+    =[offset, head(request)]
+    =[items, tail(request)]
+    =[choose, ?(
+        \(u) head(items),
+        \(u,n) =[rest, tail(items)]
+               =[job, pick(~(n,rest))]
+               =[v, job] v,
+        bad)]
+    =[job, choose(offset)]
+    =[v, job] v]
+=[pick, fix(pickStep)]
+
+# Resolve a name against a list of names, innermost first.
+# The resulting list length is the lexical address. An empty scope is an error.
+=[locateStep, \(locate) \(request)
+    =[needle, head(request)]
+    =[names, tail(request)]
+    =[probe, \(name,outer)
+        =[diff, equal(~(name,needle))]
+        =[choose, ?(
+            \(u) ~,
+            bad,
+            \(u) =[job, locate(~(needle,outer))]
+                 =[n, job] ~(~,n))]
+        =[job, choose(diff)]
+        =[answer, job] answer]
+    =[caseScope, ?(\(u) stop(.unbound),probe,bad)]
+    =[job, caseScope(names)]
+    =[answer, job] answer]
+=[locate, fix(locateStep)]
+
+# Guest [] and atoms are native. A cons is ~(~, ~(h,t)).
+# A guest function is ~(.fn, callable). Never split a callable to inspect it.
+=[notList, \(u) stop(.notList)]
+=[notFn, \(u) stop(.notFunction)]
+=[getFn, ?(notFn, \(flag,fn)
+    =[check, ?(notFn,notFn,\(u) fn)]
+    =[job, check(flag)]
+    =[answer, job] answer, notFn)]
+
+# Branch procedures take a unit or a raw pair and return a binder.
+=[cases, \(empty) \(more) ?(
+    empty,
+    \(flag,fields)
+        =[test, ?(\(u) more,notList,notList)]
+        =[check, test(flag)]
+        =[branch, check]
+        =[job, branch(fields)]
+        =[answer, job] answer,
+    notList)]
+
+# Find a function by byte spelling. The last field is the fallback.
+=[chooseStep, \(find) \(query)
+    =[key, head(query)]
+    =[rest, tail(query)]
+    =[fallback, head(rest)]
+    =[rows, tail(rest)]
+    =[probe, \(row,more)
+        =[name, head(row)]
+        =[value, tail(row)]
+        =[diff, equal(~(name,key))]
+        =[which, ?(\(u) value,bad,\(u)
+            =[job, find(~(key,~(fallback,more)))]
+            =[v, job] v)]
+        =[job, which(diff)]
+        =[v, job] v]
+    =[go, ?(\(u) fallback,probe,bad)]
+    =[job, go(rows)]
+    =[v, job] v]
+=[choose, fix(chooseStep)]
+
+# VF tags and names are fruits. Check shapes before comparing them.
+=[other, \(u) .other]
+=[fruitOrOther, ?(other, other, \(f) f)]
+=[tagOf, ?(other, \(h,t) fruitOrOther(h), other)]
+=[payload, \(record)
+    =[rest, tail(record)]
+    =[fields, tail(rest)] fields]
+=[nameOf, \(id)
+    =[tag, tagOf(id)]
+    =[key, tag]
+    =[diff, equal(~(key,.id))]
+    =[requireId, ?(\(u) ~,bad,\(u) stop(.expectedId))]
+    =[job, requireId(diff)]
+    =[checked, job]
+    =[read, payload(id)]
+    =[fields, read]
+    head(fields)]
+=[exactlyOne, \(xs)
+    =[rest, tail(xs)]
+    =[check, ?(\(u) ~,bad,bad)]
+    =[job, check(rest)]
+    =[checked, job]
+    head(xs)]
+# Destructure a single node. Children remain the original VF subtrees.
+=[literalNode, \(term) ~(.literal,term)]
+=[consNode, \(term) ~(.cons,term)]
+=[idNode, \(term)
+    =[read, nameOf(term)]
+    =[name, read] ~(.id,name)]
+# Guest declarations use ordinary VF list applications. All their names
+# are data, including the names at the declaration sites.
+=[lambdaNode, \(args)
+    =[id, head(args)]
+    =[read, nameOf(id)]
+    =[name, read]
+    =[rest, tail(args)]
+    =[one, exactlyOne(rest)]
+    =[body, one]
+    ~(.lambda,~(name,body))]
+=[binderNode, \(args)
+    =[id, head(args)]
+    =[get, nameOf(id)]
+    =[name, get]
+    =[fields, tail(args)]
+    =[value, head(fields)]
+    =[bodies, tail(fields)]
+    =[one, exactlyOne(bodies)]
+    =[body, one]
+    ~(.binder,~(name,~(value,body)))]
+=[recNode, \(args)
+    =[id, head(args)]
+    =[get, nameOf(id)]
+    =[name, get]
+    =[rest, tail(args)]
+    =[parameter, head(rest)]
+    =[read, nameOf(parameter)]
+    =[param, read]
+    =[expressions, tail(rest)]
+    =[rhs, head(expressions)]
+    =[bodies, tail(expressions)]
+    =[one, exactlyOne(bodies)]
+    =[body, one]
+    ~(.rec,~(name,~(param,~(rhs,body))))]
+=[matchNode, \(args)
+    =[subject, head(args)]
+    =[rest, tail(args)]
+    =[nil, head(rest)]
+    =[pattern, tail(rest)]
+    =[left, head(pattern)]
+    =[after, tail(pattern)]
+    =[right, head(after)]
+    =[l, nameOf(left)]
+    =[h, l]
+    =[r, nameOf(right)]
+    =[t, r]
+    =[bodies, tail(after)]
+    =[one, exactlyOne(bodies)]
+    =[body, one]
+    ~(.match,~(subject,~(nil,~(h,~(t,body)))))]
+=[callNode, \(term)
+    =[fields, tail(term)]
+    =[fn, head(fields)]
+    =[args, tail(fields)]
+    =[one, exactlyOne(args)]
+    =[arg, one]
+    =[ordinary, \(x) ~(.$,~(fn,x))]
+    =[get, tagOf(fn)]
+    =[tag, get]
+    =[diff, equal(~(tag,.id))]
+    =[classify, ?(
+        \(u) =[read, nameOf(fn)]
+             =[name, read]
+             =[forms, [~({fn},lambdaNode),~({let},binderNode),
+                       ~({rec},recNode),~({match},matchNode)]]
+             =[find, choose(~(name,~(ordinary,forms)))]
+             =[handler, find] handler,
+        bad, \(u) ordinary)]
+    =[job, classify(diff)]
+    =[handler, job]
+    =[result, handler(arg)]
+    =[answer, result] answer]
+
+# Lists and forks are VF data. Reserved heads introduce control forms.
+=[unsupported, \(u) stop(.unsupported)]
+=[forkNode, \(term)
+    =[read, tagOf(term)]
+    =[tag, read]
+    =[table, [~(.id,idNode),~(.$,callNode),~(.lambda,unsupported),
+              ~(.binder,unsupported),~(.triage,unsupported),~(.block,unsupported),
+              ~(.i64,unsupported),~(.infix,unsupported),~(.prefix,unsupported)]]
+    =[lookup, choose(~(tag,~(consNode,table)))]
+    =[handler, lookup]
+    =[job, handler(term)]
+    =[v, job] v]
+=[inspect, ?(literalNode,forkNode,literalNode)]
+=[dispatch, \(rules) \(term)
+    =[step, inspect(term)]
+    =[node, step]
+    =[tag, head(node)]
+    =[fields, tail(node)]
+    =[lookup, choose(~(tag,~(unsupported,rules)))]
+    =[rule, lookup]
+    =[job, rule(fields)]
+    =[answer, job] answer]
+# Compile a term to a v0 function taking a stack of guest values.
+# Scope holds names during compilation. The stack at execution holds values
+# in exactly the same order. Only the compiler walks the source tree.
+=[compileStep, \(compile) \(request)
+    =[scope, head(request)]
+    =[term, tail(request)]
+    =[lit, \(v) \(stack) =[result, v] result]
+    =[var, \(key)
+        =[job, locate(~(key,scope))]
+        =[offset, job]
+        \(stack)
+            =[read, pick(~(offset,stack))]
+            =[v, read] v]
+    =[lam, \(fields)
+        =[param, head(fields)]
+        =[body, tail(fields)]
+        =[pass, compile(~(~(param,scope),body))]
+        =[code, pass]
+        \(stack)
+            =[fn, \(arg)
+                =[job, code(~(arg,stack))]
+                =[v, job] v]
+            ~(.fn,fn)]
+    =[apply, \(fields)
+        =[lhs, head(fields)]
+        =[rhs, tail(fields)]
+        =[left, compile(~(scope,lhs))]
+        =[operator, left]
+        =[right, compile(~(scope,rhs))]
+        =[operand, right]
+        \(stack)
+            =[a, operator(stack)]
+            =[callee, a]
+            =[b, operand(stack)]
+            =[arg, b]
+            =[test, getFn(callee)]
+            =[fn, test]
+            =[job, fn(arg)]
+            =[result, job] result]
+    =[letIn, \(fields)
+        =[key, head(fields)]
+        =[rest, tail(fields)]
+        =[rhs, head(rest)]
+        =[body, tail(rest)]
+        =[first, compile(~(scope,rhs))]
+        =[value, first]
+        =[second, compile(~(~(key,scope),body))]
+        =[code, second]
+        \(stack)
+            =[job, value(stack)]
+            =[v, job]
+            =[next, code(~(v,stack))]
+            =[result, next] result]
+    =[cons, \(fields)
+        =[lhs, head(fields)]
+        =[rhs, tail(fields)]
+        =[left, compile(~(scope,lhs))]
+        =[first, left]
+        =[right, compile(~(scope,rhs))]
+        =[second, right]
+        \(stack)
+            =[a, first(stack)]
+            =[h, a]
+            =[b, second(stack)]
+            =[t, b] ~(~,~(h,t))]
+    =[match, \(fields)
+        =[scrut, head(fields)]
+        =[arms, tail(fields)]
+        =[nil, head(arms)]
+        =[pattern, tail(arms)]
+        =[h, head(pattern)]
+        =[rest, tail(pattern)]
+        =[t, head(rest)]
+        =[body, tail(rest)]
+        =[a, compile(~(scope,scrut))]
+        =[subject, a]
+        =[b, compile(~(scope,nil))]
+        =[zero, b]
+        =[c, compile(~(~(t,~(h,scope)),body))]
+        =[step, c]
+        \(stack)
+            =[job, subject(stack)]
+            =[value, job]
+            =[empty, \(u) =[job, zero(stack)] =[v, job] v]
+            =[more, \(pair)
+                =[x, head(pair)]
+                =[xs, tail(pair)]
+                =[job, step(~(xs,~(x,stack)))]
+                =[v, job] v]
+            =[branch, cases(empty)]
+            =[choose, branch(more)]
+            =[selected, choose(value)]
+            =[answer, selected] answer]
+    =[letRec, \(fields)
+        =[key, head(fields)]
+        =[rest, tail(fields)]
+        =[param, head(rest)]
+        =[terms, tail(rest)]
+        =[rhs, head(terms)]
+        =[body, tail(terms)]
+        =[inner, ~(key,scope)]
+        =[a, compile(~(~(param,inner),rhs))]
+        =[function, a]
+        =[b, compile(~(inner,body))]
+        =[continuation, b]
+        \(stack)
+            =[build, \(self) \(arg)
+                =[job, function(~(arg,~(~(.fn,self),stack)))]
+                =[v, job] v]
+            =[fn, fix(build)]
+            =[job, continuation(~(~(.fn,fn),stack))]
+            =[result, job] result]
+    =[walk, dispatch([~(.literal,lit), ~(.id,var), ~(.lambda,lam),
+                       ~(.$,apply), ~(.binder,letIn), ~(.cons,cons),
+                       ~(.match,match), ~(.rec,letRec)])]
+    =[job, walk(term)]
+    =[answer, job] answer]
+=[compile, fix(compileStep)]
+\(term)
+    =[job, compile(~(~,term))]
+    =[code, job] code]
+
+=[work, main(compileTree)]
+=[report, work]
+report
