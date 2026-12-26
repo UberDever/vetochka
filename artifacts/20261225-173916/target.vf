@@ -1,0 +1,125 @@
+# Direct v0 implementation of the nine vmeta code constructors.
+# Loading the target returns a guest function. A guest function is
+# ~(.fn, callable) and a guest cons is ~(~, ~(head,tail)).
+\(unit)
+=[stop, [.intrinsic,[~],.terminate]]
+=[bad, \(u) stop(.badData)]
+=[head, ?(bad,\(h,t) h,bad)]
+=[tail, ?(bad,\(h,t) t,bad)]
+=[notFn, \(u) stop(.notFunction)]
+=[notList, \(u) stop(.notList)]
+=[getFn, ?(notFn, \(flag,fn)
+    =[check, ?(notFn,notFn,\(u) fn)]
+    =[job, check(flag)]
+    =[answer, job] answer, notFn)]
+
+# Recursive functions use the seed's fixed-point combinator.
+=[tie, \(self) \(build) \(arg)
+    =[again, self(self)]
+    =[recur, again(build)]
+    =[fn, build(recur)]
+    =[job, fn(arg)]
+    =[out, job] out]
+=[fix, tie(tie)]
+
+# Every compiled term is a guest function of a guest list of bindings.
+# Unwrap known code once at construction. Only dynamic calls use getFn.
+=[constant, \(value)
+    ~(.fn, \(stack) =[result, value] result)]
+=[topOfStack, \(stack)
+    =[fields, tail(stack)]
+    head(fields)]
+=[deeper, \(projection)
+    =[next, tail(projection)]
+    ~(.fn, \(stack)
+        =[fields, tail(stack)]
+        =[outer, tail(fields)]
+        =[job, next(outer)]
+        =[result, job] result)]
+=[lambdaCode, \(body)
+    =[code, tail(body)]
+    ~(.fn, \(stack)
+        =[fn, \(arg)
+            =[job, code(~(~,~(arg,stack)))]
+            =[v, job] v]
+        ~(.fn,fn))]
+=[letCode, \(rhs)
+    =[value, tail(rhs)]
+    ~(.fn, \(body)
+        =[code, tail(body)]
+        ~(.fn, \(stack)
+            =[job, value(stack)]
+            =[v, job]
+            =[next, code(~(~,~(v,stack)))]
+            =[result, next] result))]
+=[recCode, \(rhs)
+    =[function, tail(rhs)]
+    ~(.fn, \(body)
+        =[continuation, tail(body)]
+        ~(.fn, \(stack)
+            =[build, \(self) \(arg)
+                =[job, function(~(~,~(arg,~(~,~(~(.fn,self),stack)))))]
+                =[v, job] v]
+            =[fn, fix(build)]
+            =[job, continuation(~(~,~(~(.fn,fn),stack)))]
+            =[result, job] result))]
+=[matchCode, \(scrutinee)
+    =[subject, tail(scrutinee)]
+    ~(.fn, \(nil)
+        =[zero, tail(nil)]
+        ~(.fn, \(branch)
+            =[step, tail(branch)]
+            ~(.fn, \(stack)
+                =[job, subject(stack)]
+                =[value, job]
+                =[empty, \(u) =[job, zero(stack)] =[v, job] v]
+                =[more, \(flag,fields)
+                    =[check, ?(\(u) ~,notList,notList)]
+                    =[test, check(flag)]
+                    =[ok, test]
+                    =[x, head(fields)]
+                    =[xs, tail(fields)]
+                    =[job, step(~(~,~(xs,~(~,~(x,stack)))))]
+                    =[v, job] v]
+                =[choose, ?(empty,more,notList)]
+                =[selected, choose(value)]
+                =[answer, selected] answer)))]
+=[applyCode, \(lhs)
+    =[operator, tail(lhs)]
+    ~(.fn, \(rhs)
+        =[operand, tail(rhs)]
+        ~(.fn, \(stack)
+            =[a, operator(stack)]
+            =[callee, a]
+            =[b, operand(stack)]
+            =[arg, b]
+            =[test, getFn(callee)]
+            =[fn, test]
+            =[job, fn(arg)]
+            =[result, job] result))]
+=[consCode, \(lhs)
+    =[left, tail(lhs)]
+    ~(.fn, \(rhs)
+        =[right, tail(rhs)]
+        ~(.fn, \(stack)
+            =[a, left(stack)]
+            =[h, a]
+            =[b, right(stack)]
+            =[t, b] ~(~,~(h,t))))]
+
+# Same curried callback as the original target.vf. This runs once when
+# initializing the compiler, outside the compiled program's execution.
+=[give, \(receiver) \(constructor)
+    =[fn, tail(receiver)]
+    =[job, fn(~(.fn,constructor))]
+    =[out, job] out]
+~(.fn, \(use)
+    =[a, give(use)] =[job, a(constant)] =[r1, job]
+    =[b, give(r1)]  =[job, b(topOfStack)] =[r2, job]
+    =[c, give(r2)]  =[job, c(deeper)] =[r3, job]
+    =[d, give(r3)]  =[job, d(lambdaCode)] =[r4, job]
+    =[e, give(r4)]  =[job, e(letCode)] =[r5, job]
+    =[f, give(r5)]  =[job, f(recCode)] =[r6, job]
+    =[g, give(r6)]  =[job, g(matchCode)] =[r7, job]
+    =[h, give(r7)]  =[job, h(applyCode)] =[r8, job]
+    =[i, give(r8)]  =[job, i(consCode)] =[out, job] out)

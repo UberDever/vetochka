@@ -1,0 +1,5 @@
+let[make, fn[x, [fn[y, [x, y]]]],
+let[get, fn[xs, match[xs, fn[y, []], h, t, h]],
+let[a, get(make(.a)),
+let[b, get(make(.b)),
+    [a(.one), b(.two), a(.three)]]]]]

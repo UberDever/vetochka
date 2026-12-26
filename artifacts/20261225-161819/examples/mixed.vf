@@ -1,0 +1,7 @@
+# Run this v0 program with python3 -B v0.py < examples/mixed.vf
+=[term_parse, [.intrinsic, [~], .term_parse]]
+=[guest, .caller]
+=[f, term_parse({\(x) =[y, x] [y, guest]})]
+=[work, f(.ok)]
+=[answer, work]
+answer

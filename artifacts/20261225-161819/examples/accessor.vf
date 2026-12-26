@@ -1,0 +1,13 @@
+# A path compiler. [] takes the head, [.tail] takes the tail.
+rec[compile, path,
+    match[path, fn[x,x], op, rest,
+        let[next, compile(rest),
+            match[op,
+                fn[row, match[row, .missing, h, t, next(h)]],
+                mark, unused,
+                fn[row, match[row, .missing, h, t, next(t)]]]]],
+
+    let[tail, [.tail],
+    let[head, [],
+    let[get, compile[tail, head, head],
+        [get[.alice, [.read, .write]], get[.bob, [.admin]], get[.eve, []]]]]]]

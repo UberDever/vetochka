@@ -1,0 +1,215 @@
+# Parsing returns ordinary VF trees. Only the VF code below assigns guest meanings.
+=[term_parse, [.intrinsic, [~], .term_parse]]
+=[equal, [.intrinsic, [~], .fruit_eq]]
+=[stop, [.intrinsic, [~], .terminate]]
+=[bad, \(u) stop(.badData)]
+=[head, ?(bad, \(h,t) h, bad)]
+=[tail, ?(bad, \(h,t) t, bad)]
+
+# Tie a recursive procedure whose call returns a binder.
+# No recursive declarations in v0. Each use of self builds the next function.
+=[tie, \(self) \(build) \(arg)
+    =[again, self(self)]
+    =[recur, again(build)]
+    =[fn, build(recur)]
+    =[job, fn(arg)]
+    =[out, job] out]
+=[fix, tie(tie)]
+
+# Project by a unary offset. Each leading fork means "skip one".
+=[pickStep, \(pick) \(request)
+    =[offset, head(request)]
+    =[items, tail(request)]
+    =[choose, ?(
+        \(u) head(items),
+        \(u,n) =[rest, tail(items)]
+               =[job, pick(~(n,rest))]
+               =[v, job] v,
+        bad)]
+    =[job, choose(offset)]
+    =[v, job] v]
+=[pick, fix(pickStep)]
+
+# Resolve a name against a list of names, innermost first.
+# The resulting list length is the lexical address. An empty scope is an error.
+=[locateStep, \(locate) \(request)
+    =[needle, head(request)]
+    =[names, tail(request)]
+    =[probe, \(name,outer)
+        =[diff, equal(~(name,needle))]
+        =[choose, ?(
+            \(u) ~,
+            bad,
+            \(u) =[job, locate(~(needle,outer))]
+                 =[n, job] ~(~,n))]
+        =[job, choose(diff)]
+        =[answer, job] answer]
+    =[caseScope, ?(\(u) stop(.unbound),probe,bad)]
+    =[job, caseScope(names)]
+    =[answer, job] answer]
+=[locate, fix(locateStep)]
+
+# Guest [] and atoms are native. A cons is ~(~, ~(h,t)).
+# A guest function is ~(.fn, callable). Never split a callable to inspect it.
+=[notList, \(u) stop(.notList)]
+=[notFn, \(u) stop(.notFunction)]
+=[getFn, ?(notFn, \(flag,fn)
+    =[check, ?(notFn,notFn,\(u) fn)]
+    =[job, check(flag)]
+    =[answer, job] answer, notFn)]
+
+# Branch procedures take a unit or a raw pair and return a binder.
+=[cases, \(empty) \(more) ?(
+    empty,
+    \(flag,fields)
+        =[test, ?(\(u) more,notList,notList)]
+        =[check, test(flag)]
+        =[branch, check]
+        =[job, branch(fields)]
+        =[answer, job] answer,
+    notList)]
+
+# Find a function by byte spelling. The last field is the fallback.
+=[chooseStep, \(find) \(query)
+    =[key, head(query)]
+    =[rest, tail(query)]
+    =[fallback, head(rest)]
+    =[rows, tail(rest)]
+    =[probe, \(row,more)
+        =[name, head(row)]
+        =[value, tail(row)]
+        =[diff, equal(~(name,key))]
+        =[which, ?(\(u) value,bad,\(u)
+            =[job, find(~(key,~(fallback,more)))]
+            =[v, job] v)]
+        =[job, which(diff)]
+        =[v, job] v]
+    =[go, ?(\(u) fallback,probe,bad)]
+    =[job, go(rows)]
+    =[v, job] v]
+=[choose, fix(chooseStep)]
+
+# VF tags and names are fruits. Check shapes before comparing them.
+=[other, \(u) .other]
+=[fruitOrOther, ?(other, other, \(f) f)]
+=[tagOf, ?(other, \(h,t) fruitOrOther(h), other)]
+=[payload, \(record)
+    =[rest, tail(record)]
+    =[fields, tail(rest)] fields]
+=[nameOf, \(id)
+    =[tag, tagOf(id)]
+    =[key, tag]
+    =[diff, equal(~(key,.id))]
+    =[requireId, ?(\(u) ~,bad,\(u) stop(.expectedId))]
+    =[job, requireId(diff)]
+    =[checked, job]
+    =[read, payload(id)]
+    =[fields, read]
+    head(fields)]
+=[exactlyOne, \(xs)
+    =[rest, tail(xs)]
+    =[check, ?(\(u) ~,bad,bad)]
+    =[job, check(rest)]
+    =[checked, job]
+    head(xs)]
+# Destructure a single node. Children remain the original VF subtrees.
+=[literalNode, \(term) ~(.literal,term)]
+=[consNode, \(term) ~(.cons,term)]
+=[idNode, \(term)
+    =[read, nameOf(term)]
+    =[name, read] ~(.id,name)]
+# Guest declarations use ordinary VF list applications. All their names
+# are data, including the names at the declaration sites.
+=[lambdaNode, \(args)
+    =[id, head(args)]
+    =[read, nameOf(id)]
+    =[name, read]
+    =[rest, tail(args)]
+    =[one, exactlyOne(rest)]
+    =[body, one]
+    ~(.lambda,~(name,body))]
+=[binderNode, \(args)
+    =[id, head(args)]
+    =[get, nameOf(id)]
+    =[name, get]
+    =[fields, tail(args)]
+    =[value, head(fields)]
+    =[bodies, tail(fields)]
+    =[one, exactlyOne(bodies)]
+    =[body, one]
+    ~(.binder,~(name,~(value,body)))]
+=[recNode, \(args)
+    =[id, head(args)]
+    =[get, nameOf(id)]
+    =[name, get]
+    =[rest, tail(args)]
+    =[parameter, head(rest)]
+    =[read, nameOf(parameter)]
+    =[param, read]
+    =[expressions, tail(rest)]
+    =[rhs, head(expressions)]
+    =[bodies, tail(expressions)]
+    =[one, exactlyOne(bodies)]
+    =[body, one]
+    ~(.rec,~(name,~(param,~(rhs,body))))]
+=[matchNode, \(args)
+    =[subject, head(args)]
+    =[rest, tail(args)]
+    =[nil, head(rest)]
+    =[pattern, tail(rest)]
+    =[left, head(pattern)]
+    =[after, tail(pattern)]
+    =[right, head(after)]
+    =[l, nameOf(left)]
+    =[h, l]
+    =[r, nameOf(right)]
+    =[t, r]
+    =[bodies, tail(after)]
+    =[one, exactlyOne(bodies)]
+    =[body, one]
+    ~(.match,~(subject,~(nil,~(h,~(t,body)))))]
+=[callNode, \(term)
+    =[fields, tail(term)]
+    =[fn, head(fields)]
+    =[args, tail(fields)]
+    =[one, exactlyOne(args)]
+    =[arg, one]
+    =[ordinary, \(x) ~(.$,~(fn,x))]
+    =[get, tagOf(fn)]
+    =[tag, get]
+    =[diff, equal(~(tag,.id))]
+    =[classify, ?(
+        \(u) =[read, nameOf(fn)]
+             =[name, read]
+             =[forms, [~({fn},lambdaNode),~({let},binderNode),
+                       ~({rec},recNode),~({match},matchNode)]]
+             =[find, choose(~(name,~(ordinary,forms)))]
+             =[handler, find] handler,
+        bad, \(u) ordinary)]
+    =[job, classify(diff)]
+    =[handler, job]
+    =[result, handler(arg)]
+    =[answer, result] answer]
+
+# Lists and forks are VF data. Reserved heads introduce control forms.
+=[unsupported, \(u) stop(.unsupported)]
+=[forkNode, \(term)
+    =[read, tagOf(term)]
+    =[tag, read]
+    =[table, [~(.id,idNode),~(.$,callNode),~(.lambda,unsupported),
+              ~(.binder,unsupported),~(.triage,unsupported),~(.block,unsupported),
+              ~(.i64,unsupported),~(.infix,unsupported),~(.prefix,unsupported)]]
+    =[lookup, choose(~(tag,~(consNode,table)))]
+    =[handler, lookup]
+    =[job, handler(term)]
+    =[v, job] v]
+=[inspect, ?(literalNode,forkNode,literalNode)]
+=[dispatch, \(rules) \(term)
+    =[step, inspect(term)]
+    =[node, step]
+    =[tag, head(node)]
+    =[fields, tail(node)]
+    =[lookup, choose(~(tag,~(unsupported,rules)))]
+    =[rule, lookup]
+    =[job, rule(fields)]
+    =[answer, job] answer]

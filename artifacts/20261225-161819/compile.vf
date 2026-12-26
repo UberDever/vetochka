@@ -1,0 +1,122 @@
+# Compile a term to a v0 function taking a stack of guest values.
+# Scope holds names during compilation. The stack at execution holds values
+# in exactly the same order. Only the compiler walks the source tree.
+=[compileStep, \(compile) \(request)
+    =[scope, head(request)]
+    =[term, tail(request)]
+    =[lit, \(v) \(stack) =[result, v] result]
+    =[var, \(key)
+        =[job, locate(~(key,scope))]
+        =[offset, job]
+        \(stack)
+            =[read, pick(~(offset,stack))]
+            =[v, read] v]
+    =[lam, \(fields)
+        =[param, head(fields)]
+        =[body, tail(fields)]
+        =[pass, compile(~(~(param,scope),body))]
+        =[code, pass]
+        \(stack)
+            =[fn, \(arg)
+                =[job, code(~(arg,stack))]
+                =[v, job] v]
+            ~(.fn,fn)]
+    =[apply, \(fields)
+        =[lhs, head(fields)]
+        =[rhs, tail(fields)]
+        =[left, compile(~(scope,lhs))]
+        =[operator, left]
+        =[right, compile(~(scope,rhs))]
+        =[operand, right]
+        \(stack)
+            =[a, operator(stack)]
+            =[callee, a]
+            =[b, operand(stack)]
+            =[arg, b]
+            =[test, getFn(callee)]
+            =[fn, test]
+            =[job, fn(arg)]
+            =[result, job] result]
+    =[letIn, \(fields)
+        =[key, head(fields)]
+        =[rest, tail(fields)]
+        =[rhs, head(rest)]
+        =[body, tail(rest)]
+        =[first, compile(~(scope,rhs))]
+        =[value, first]
+        =[second, compile(~(~(key,scope),body))]
+        =[code, second]
+        \(stack)
+            =[job, value(stack)]
+            =[v, job]
+            =[next, code(~(v,stack))]
+            =[result, next] result]
+    =[cons, \(fields)
+        =[lhs, head(fields)]
+        =[rhs, tail(fields)]
+        =[left, compile(~(scope,lhs))]
+        =[first, left]
+        =[right, compile(~(scope,rhs))]
+        =[second, right]
+        \(stack)
+            =[a, first(stack)]
+            =[h, a]
+            =[b, second(stack)]
+            =[t, b] ~(~,~(h,t))]
+    =[match, \(fields)
+        =[scrut, head(fields)]
+        =[arms, tail(fields)]
+        =[nil, head(arms)]
+        =[pattern, tail(arms)]
+        =[h, head(pattern)]
+        =[rest, tail(pattern)]
+        =[t, head(rest)]
+        =[body, tail(rest)]
+        =[a, compile(~(scope,scrut))]
+        =[subject, a]
+        =[b, compile(~(scope,nil))]
+        =[zero, b]
+        =[c, compile(~(~(t,~(h,scope)),body))]
+        =[step, c]
+        \(stack)
+            =[job, subject(stack)]
+            =[value, job]
+            =[empty, \(u) =[job, zero(stack)] =[v, job] v]
+            =[more, \(pair)
+                =[x, head(pair)]
+                =[xs, tail(pair)]
+                =[job, step(~(xs,~(x,stack)))]
+                =[v, job] v]
+            =[branch, cases(empty)]
+            =[choose, branch(more)]
+            =[selected, choose(value)]
+            =[answer, selected] answer]
+    =[letRec, \(fields)
+        =[key, head(fields)]
+        =[rest, tail(fields)]
+        =[param, head(rest)]
+        =[terms, tail(rest)]
+        =[rhs, head(terms)]
+        =[body, tail(terms)]
+        =[inner, ~(key,scope)]
+        =[a, compile(~(~(param,inner),rhs))]
+        =[function, a]
+        =[b, compile(~(inner,body))]
+        =[continuation, b]
+        \(stack)
+            =[build, \(self) \(arg)
+                =[job, function(~(arg,~(~(.fn,self),stack)))]
+                =[v, job] v]
+            =[fn, fix(build)]
+            =[job, continuation(~(~(.fn,fn),stack))]
+            =[result, job] result]
+    =[walk, dispatch([~(.literal,lit), ~(.id,var), ~(.lambda,lam),
+                       ~(.$,apply), ~(.binder,letIn), ~(.cons,cons),
+                       ~(.match,match), ~(.rec,letRec)])]
+    =[job, walk(term)]
+    =[answer, job] answer]
+=[compile, fix(compileStep)]
+\(source)
+    =[term, term_parse(source)]
+    =[job, compile(~(~,term))]
+    =[code, job] code

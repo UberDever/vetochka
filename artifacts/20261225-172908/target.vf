@@ -1,0 +1,22 @@
+# The target is a library of ordinary vmeta functions. Each constructor
+# returns executable code expecting the current lexical stack.
+fn[use,
+    use(
+        fn[value, fn[stack, value]],
+
+        fn[stack, match[stack, [], x, xs, x]],
+        fn[next, fn[stack, match[stack, [], x, xs, next(xs)]]],
+
+        fn[body, fn[stack, fn[x, body(~(x,stack))]]],
+        fn[value, fn[body, fn[stack, body(~(value(stack),stack))]]],
+        fn[function, fn[body, fn[stack,
+            rec[self, x, function(~(x,~(self,stack))),
+                body(~(self,stack))]]]],
+
+        fn[subject, fn[empty, fn[more, fn[stack,
+            match[subject(stack), empty(stack), x, xs,
+                more(~(xs,~(x,stack)))]]]]],
+        fn[operator, fn[operand, fn[stack,
+            operator(stack)(operand(stack))]]],
+        fn[left, fn[right, fn[stack, ~(left(stack),right(stack))]]]
+    )]

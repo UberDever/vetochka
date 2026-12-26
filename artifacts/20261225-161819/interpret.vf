@@ -1,0 +1,112 @@
+# Direct interpretation. A guest environment is a function from names to values.
+# extend(env)(name)(value) makes a new lookup function.
+=[emptyEnv, \(key) =[v, stop(.unbound)] v]
+=[extend, \(outer) \(name) \(value) \(key)
+    =[diff, equal(~(name,key))]
+    =[select, ?(\(u) value,bad,\(u) outer(key))]
+    =[job, select(diff)]
+    =[call, job]
+    =[answer, call] answer]
+
+# Interpret one term in env. The unselected match arm and a function's
+# body remain syntax until used. A recursive function ties its own environment.
+=[interpretStep, \(eval) \(request)
+    =[env, head(request)]
+    =[term, tail(request)]
+    =[push, extend(env)]
+    =[lit, \(v) v]
+    =[var, \(key) =[job, env(key)] =[v, job] v]
+    =[lam, \(fields)
+        =[param, head(fields)]
+        =[body, tail(fields)]
+        =[slot, push(param)]
+        ~(.fn, \(arg)
+            =[local, slot(arg)]
+            =[job, eval(~(local,body))]
+            =[v, job] v)]
+    =[apply, \(fields)
+        =[lhs, head(fields)]
+        =[rhs, tail(fields)]
+        =[left, eval(~(env,lhs))]
+        =[callee, left]
+        =[right, eval(~(env,rhs))]
+        =[arg, right]
+        =[test, getFn(callee)]
+        =[fn, test]
+        =[job, fn(arg)]
+        =[answer, job] answer]
+    =[letIn, \(fields)
+        =[key, head(fields)]
+        =[rest, tail(fields)]
+        =[rhs, head(rest)]
+        =[body, tail(rest)]
+        =[job, eval(~(env,rhs))]
+        =[value, job]
+        =[slot, push(key)]
+        =[local, slot(value)]
+        =[next, eval(~(local,body))]
+        =[v, next] v]
+    =[cons, \(fields)
+        =[lhs, head(fields)]
+        =[rhs, tail(fields)]
+        =[left, eval(~(env,lhs))]
+        =[h, left]
+        =[right, eval(~(env,rhs))]
+        =[t, right] ~(~,~(h,t))]
+    =[match, \(fields)
+        =[scrut, head(fields)]
+        =[arms, tail(fields)]
+        =[job, eval(~(env,scrut))]
+        =[value, job]
+        =[empty, \(u)
+            =[body, head(arms)]
+            =[job, eval(~(env,body))]
+            =[answer, job] answer]
+        =[more, \(pair)
+            =[pattern, tail(arms)]
+            =[h, head(pattern)]
+            =[rest, tail(pattern)]
+            =[t, head(rest)]
+            =[body, tail(rest)]
+            =[a, head(pair)]
+            =[b, tail(pair)]
+            =[first, push(h)]
+            =[e, first(a)]
+            =[outer, extend(e)]
+            =[second, outer(t)]
+            =[local, second(b)]
+            =[job, eval(~(local,body))]
+            =[answer, job] answer]
+        =[branch, cases(empty)]
+        =[choose, branch(more)]
+        =[selected, choose(value)]
+        =[answer, selected] answer]
+    =[letRec, \(fields)
+        =[key, head(fields)]
+        =[rest, tail(fields)]
+        =[param, head(rest)]
+        =[terms, tail(rest)]
+        =[rhs, head(terms)]
+        =[body, tail(terms)]
+        =[slot, push(key)]
+        =[build, \(self) \(arg)
+            =[recursive, slot(~(.fn,self))]
+            =[extendRec, extend(recursive)]
+            =[withArg, extendRec(param)]
+            =[local, withArg(arg)]
+            =[job, eval(~(local,rhs))]
+            =[v, job] v]
+        =[fn, fix(build)]
+        =[local, slot(~(.fn,fn))]
+        =[job, eval(~(local,body))]
+        =[answer, job] answer]
+    =[walk, dispatch([~(.literal,lit), ~(.id,var), ~(.lambda,lam),
+                       ~(.$,apply), ~(.binder,letIn), ~(.cons,cons),
+                       ~(.match,match), ~(.rec,letRec)])]
+    =[job, walk(term)]
+    =[answer, job] answer]
+=[interpret, fix(interpretStep)]
+\(source)
+    =[term, term_parse(source)]
+    =[job, interpret(~(emptyEnv,term))]
+    =[answer, job] answer
