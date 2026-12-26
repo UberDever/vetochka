@@ -1,0 +1,5 @@
+[.binder, [], ~(x, {42}),
+[.binder, [], ~(y, 
+    [.triage, [], ~, [.lambda, [], ~(l, r), l], ~](~(.head, .tail))),
+    ([.lambda, [], [x], x])(.abcd)
+]]
