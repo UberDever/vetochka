@@ -1,0 +1,59 @@
+(* VF working grammar, 26 December 2026.
+   docs/spec/04_syntax.md with devlog (29.11.26, 5), (29.11.26, 6),
+   (29.11.26, 8), (18.12.26, 3), (25.12.26, 5) and (25.12.26, 31). Reader differences below. *)
+
+source      ::= block_list? eof
+block_list  ::= expression (";" expression)* ";"?
+comma_list  ::= expression ("," expression)* ","?
+expression  ::= block | infix
+block       ::= ":" block_list? ";;"
+
+infix       ::= prefix (WS operator_run WS prefix)*
+prefix      ::= (operator_run NO_WS)* postfix
+postfix     ::= primary (NO_WS call | NO_WS list | symbol | block)*
+call        ::= "(" comma_list? ")"
+list        ::= "[" comma_list? "]"
+primary     ::= literal | identifier | symbol | list | "(" expression ")"
+              | fork | lambda | binder | triage
+
+fork        ::= "~(" expression "," expression ","? ")"
+lambda      ::= "\(" identifier ("," identifier)? ","? ")" expression
+binder      ::= "=[" identifier "," expression ","? "]" expression
+triage      ::= "?(" expression "," expression "," expression ","? ")"
+
+(* A lambda takes one operand. Two distinct names split its fork.
+   Lambda and binder bodies extend rightward. A binder scopes its body only.
+   Triage branches are in leaf, fork, fruit order. *)
+
+literal     ::= "~" | utf8bytes | bytearray | integer
+utf8bytes   ::= "{" (<UTF-8 character other than a brace> | utf8bytes)* "}"
+bytearray   ::= "~{" (t_hws | t_nl | hex_byte)* "}"
+hex_byte    ::= [0-9a-fA-F] [0-9a-fA-F]
+integer     ::= "0" | [1-9][0-9]*
+identifier  ::= [a-zA-Z_$] [a-zA-Z0-9_$?'+*/%<>!&-]*
+operator_run ::= [=+*/%<>!&|:^-]+
+symbol      ::= "." NO_WS (identifier | operator_run)
+
+(* Scan the longest identifier or operator. A lone colon opens a block.
+   Quoted tokens are contiguous. WS requires trivia and NO_WS forbids it.
+   Postfixes chain left to right. a.b(x) means a(.b)(x). f() means f(~).
+   (~)(x,y) calls the leaf. [x] means ~(x,~). *)
+
+t_hws         ::= 09 | 0B | 0C | 20
+t_nl          ::= 0D 0A | 0A | 0D
+line_comment  ::= "#" <unless followed by "|", up to newline or eof>
+block_comment ::= "#|" <nestable contents> "|#"
+line_continue ::= "..." t_hws* line_comment? t_nl
+trivia        ::= t_hws | t_nl | line_comment | block_comment | line_continue
+
+(* At top level and in blocks a newline ends a complete expression.
+   In parentheses and brackets it is trivia. The innermost construct wins.
+   A continuation suppresses the newline. Block comments count as space.
+   Separate block contents from both delimiters with trivia. Outside,
+   delimiters may touch enclosing brackets or commas. A colon may also
+   follow a symbol or a closing bracket or brace directly. Write f : x ;;.
+
+   Prototype in artifacts/20261225-161819/syntax.py and resolve.py
+   also accepts ~(x) as ~(x,~), Unicode letters in names, leading zeros,
+   whitespace between hex digits and extra statement separators. It checks
+   declaration names during lowering. term_parse leaves other names inert. *)

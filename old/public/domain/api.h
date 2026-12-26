@@ -93,8 +93,7 @@ struct da_byte_t;
 #define ERROR_NOMEM         -5
 #define ERROR_INTERNAL      -6
 
-MUH_PUBLIC void domain_debug(const char* file, int line, const char* fmt, ...)
-    MUH_PRINTF_LIKE(3, 4);
+MUH_PUBLIC void debug(const char* file, int line, const char* fmt, ...) MUH_PRINTF_LIKE(3, 4);
 
 #define MUH_DEBUG(...) domain_debug(__FILE__, __LINE__, __VA_ARGS__)
 
