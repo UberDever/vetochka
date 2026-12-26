@@ -21,7 +21,7 @@ Examples:
 ~{007fFF}                   # the same bytes without whitespace
 
 # different forms in one list; `empty?` and `x-y'` are also identifiers
-[1234, {text}, stuff1234, empty?, x-y']
+[1234, {text}, stuff1234, empty?, x-y', .длина, веточка?, λ2, 变量,]
 
 # some applications
 (f + g)(x)                  # an application of a grouped expression
@@ -116,14 +116,17 @@ utf8bytes   ::= "{" (<UTF-8 character other than a brace> | utf8bytes)* "}"
 bytearray   ::= "~{" (t_hws | t_nl | hex_byte)* "}"
 hex_byte    ::= [0-9a-fA-F] [0-9a-fA-F]
 integer     ::= "0" | [1-9][0-9]*
-TODO: sane utf8 identifiers
-identifier  ::= [a-zA-Z_$] [a-zA-Z0-9_$?'+*/%<>!&-]*
+identifier  ::= (XID_Start | [_$]) (XID_Continue | [$?'+*/%<>!&-])*
 operator_run ::= [=+*/%<>!&|:^-]+ # but not lone `:`
 symbol      ::= "." NO_WS (identifier | operator_run)
 
 ```
 
 Clarifications, in arbitrary order:
+
+We support unicode fully.
+`XID_Start` and `XID_Continue` in identifier grammar each
+match one code point with the corresponding Unicode property.
 
 Identifiers and operator runs consume the longest matching sequence of characters.
 Thus, `x-y` is one identifier, and `!!x` starts with one operator run, `!!`.
