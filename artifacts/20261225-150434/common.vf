@@ -1,0 +1,104 @@
+# A shared binder prefix. No name supply, equality, arithmetic or force primitive.
+=[stop, [.intrinsic, [~], .terminate]]
+=[bad, \(u) stop(.badData)]
+=[head, ?(bad, \(h,t) h, bad)]
+=[tail, ?(bad, \(h,t) t, bad)]
+
+# Tie a recursive procedure whose call returns a binder.
+# No recursive declarations in v0. Each use of self builds the next function.
+=[tie, \(self) \(build) \(arg)
+    =[again, self(self)]
+    =[recur, again(build)]
+    =[fn, build(recur)]
+    =[job, fn(arg)]
+    =[out, job] out]
+=[fix, tie(tie)]
+
+# Project by a unary offset. Each leading fork means "skip one".
+=[pickStep, \(pick) \(request)
+    =[offset, head(request)]
+    =[items, tail(request)]
+    =[choose, ?(
+        \(u) head(items),
+        \(u,n) =[rest, tail(items)]
+               =[job, pick(~(n,rest))]
+               =[v, job] v,
+        bad)]
+    =[job, choose(offset)]
+    =[v, job] v]
+=[pick, fix(pickStep)]
+
+# Name data is a list of bits. ~ means zero and a fruit means one.
+# Return ~ for equal or .no for different. Compare the entire sequence.
+=[equalStep, \(equal) \(request)
+    =[a, head(request)]
+    =[b, tail(request)]
+    =[no, \(u) .no]
+    =[yes, \(u) ~]
+    =[empty, ?(yes,no,no)]
+    =[sameBit, ?(\(u) ?(yes,bad,no), bad, \(u) ?(no,bad,yes))]
+    =[one, \(x,xs)
+        =[withY, \(y,ys)
+            =[test, sameBit(x)]
+            =[diff, test(y)]
+            =[next, ?(\(u) equal(~(xs,ys)),bad,no)]
+            =[job, next(diff)]
+            =[call, job]
+            =[answer, call] answer]
+        =[caseB, ?(no,withY,bad)]
+        =[job, caseB(b)]
+        =[answer, job] answer]
+    =[caseA, ?(\(u) empty(b),one,bad)]
+    =[job, caseA(a)]
+    =[answer, job] answer]
+=[equal, fix(equalStep)]
+
+# Resolve a name against a list of names, innermost first.
+# The resulting list length is the lexical address. An empty scope is an error.
+=[locateStep, \(locate) \(request)
+    =[needle, head(request)]
+    =[names, tail(request)]
+    =[probe, \(name,outer)
+        =[check, equal(~(name,needle))]
+        =[diff, check]
+        =[choose, ?(
+            \(u) ~,
+            bad,
+            \(u) =[job, locate(~(needle,outer))]
+                 =[n, job] ~(~,n))]
+        =[job, choose(diff)]
+        =[answer, job] answer]
+    =[caseScope, ?(\(u) stop(.unbound),probe,bad)]
+    =[job, caseScope(names)]
+    =[answer, job] answer]
+=[locate, fix(locateStep)]
+
+# Guest [] and atoms are native. A cons is ~(~, ~(h,t)).
+# A guest function is ~(.fn, callable). Never split a callable to inspect it.
+=[notList, \(u) stop(.notList)]
+=[notFn, \(u) stop(.notFunction)]
+=[getFn, ?(notFn, \(flag,fn)
+    =[check, ?(notFn,notFn,\(u) fn)]
+    =[job, check(flag)]
+    =[answer, job] answer, notFn)]
+
+# Branch procedures take a unit or a raw pair and return a binder.
+=[cases, \(empty) \(more) ?(
+    empty,
+    \(flag,fields)
+        =[test, ?(\(u) more,notList,notList)]
+        =[check, test(flag)]
+        =[branch, check]
+        =[job, branch(fields)]
+        =[answer, job] answer,
+    notList)]
+
+# Both passes receive exactly the same inert term tree.
+# A term is ~(opcode, fields). Opcodes are unary offsets in this table.
+=[dispatch, \(rules) \(term)
+    =[op, head(term)]
+    =[fields, tail(term)]
+    =[select, pick(~(op,rules))]
+    =[rule, select]
+    =[job, rule(fields)]
+    =[answer, job] answer]

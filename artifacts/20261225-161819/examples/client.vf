@@ -1,0 +1,13 @@
+# Append to =[compiler, <common.vf + compile.vf>]
+# Source is a VF fruit. The compiler calls term_parse.
+=[build, compiler({fn[x,x]})]
+=[code, build]
+=[run, code(~)]
+=[function, run]
+=[unwrap, ?(\(u) ~, \(flag,fn) fn, \(u) ~)]
+=[id, unwrap(function)]
+=[first, id(.left)]
+=[a, first]
+=[second, id(.right)]
+=[b, second]
+~(a,b)

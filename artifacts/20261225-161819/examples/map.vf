@@ -1,0 +1,7 @@
+rec[map, f, fn[xs,
+    match[xs, [], h, t, ~(f(h), map(f)(t))]],
+
+    let[prefix, .before,
+    let[mark, fn[x, [prefix, x]],
+    let[prefix, .after,
+        map(mark)[.a, .b, prefix]]]]]

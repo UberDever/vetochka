@@ -1,0 +1,18 @@
+# Append to =[compiler, <common.vf + compile.vf>]
+# Build the ML term "fun x -> x" entirely in v0.
+# The same UTF-8 bytes are written independently at both sites.
+=[name, [~,.one,.one,.one,.one,~,~,~]]
+=[use, [~,.one,.one,.one,.one,~,~,~]]
+=[reference, ~([~],use)]
+=[term, ~([~,~],~(name,reference))]
+=[build, compiler(term)]
+=[code, build]
+=[run, code(~)]
+=[function, run]
+=[unwrap, ?(\(u) ~, \(flag,fn) fn, \(u) ~)]
+=[id, unwrap(function)]
+=[first, id(.left)]
+=[a, first]
+=[second, id(.right)]
+=[b, second]
+~(a,b)

@@ -1,0 +1,36 @@
+# v0 boundary. Represent raw VF forks as guest cons cells. Preserve both
+# children verbatim, including metadata. No guest forms are decoded here.
+=[eq, [.intrinsic,[~],.fruit_eq]]
+=[stop, [.intrinsic,[~],.terminate]]
+=[bad, \(u) stop(.invalid)]
+=[no, \(u) ~(~,~(.no,~))]
+=[yes, \(u) ~]
+=[isFruit, ?(no,\(x,y) no(~),yes)]
+=[fruit, \(x) =[job, isFruit(x)] =[v, job] v]
+=[same, \(pair)
+    =[payload, ?(bad,\(tag,fields) fields,bad)]
+    =[args, payload(pair)]
+    =[first, ?(bad,\(x,y) x,bad)]
+    =[last, ?(bad,\(x,y) y,bad)]
+    =[x, first(args)]
+    =[y, last(args)]
+    =[compare, \(u)
+        =[diff, eq(args)]
+        =[choose, ?(yes,bad,no)]
+        =[r, choose(diff)] r]
+    =[right, \(u)
+        =[test, ?(no,\(a,b) no(~),compare)]
+        =[work, test(y)] =[v, work] v]
+    =[test, ?(no,\(a,b) no(~),right)]
+    =[job, test(x)] =[v, job] v]
+=[lift, \(self) \(node)
+    =[recur, self(self)]
+    =[unit, \(x) =[r, x] r]
+    =[both, \(x,y)
+        =[a, recur(x)] =[h, a]
+        =[b, recur(y)] =[t, b]
+        ~(~,~(h,t))]
+    =[select, ?(unit,both,unit)]
+    =[job, select(node)] =[v, job] v]
+=[wrap, lift(lift)]
+[wrap, ~(.fn,fruit), ~(.fn,same), ~(.fn,\(err) stop(err))]

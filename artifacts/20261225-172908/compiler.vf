@@ -1,0 +1,67 @@
+# A vmeta -> vmeta closure compiler. Supply the three guest functions and target.vf.
+# Predicates return [] for yes and [.no] for no. same accepts a pair.
+fn[fruit, fn[same, fn[fail, fn[target,
+target(fn[constant, fn[topOfStack, fn[deeper, fn[lambdaCode, fn[letCode,
+       fn[recCode, fn[matchCode, fn[applyCode, fn[consCode,
+
+let[head, fn[xs, match[xs, fail(.missing), x, rest, x]],
+let[tail, fn[xs, match[xs, fail(.missing), x, rest, rest]],
+let[one, fn[xs, match[tail(xs), head(xs), x, rest, fail(.arity)]],
+let[tag, fn[x, match[fruit(x), [], a, b, match[x, [], h, t, h]]],
+let[name, fn[id, match[same(~(tag(id), .id)),
+    head(tail(tail(id))), a, b, fail(.expectedId)]],
+
+# Resolve lexical names now. A variable compiles to a stack projection.
+rec[lookup, key, fn[names,
+    match[names, fail(.unbound), top, outer,
+        match[same(~(key,top)), topOfStack, a, b,
+            deeper(lookup(key)(outer))]]],
+
+rec[compile, scope, fn[term,
+    match[fruit(term), constant(term), a, b,
+    match[term, constant([]), first, rest,
+    match[same(~(first,.id)), lookup(name(term))(scope), a, b,
+    match[same(~(first,.$)),
+        let[op, head(rest),
+        let[arg, one(tail(rest)),
+        let[form, match[same(~(tag(op),.id)), name(op), a, b, []],
+
+        match[same(~(form,{fn})),
+            let[body, compile(~(name(head(arg)),scope))(one(tail(arg))),
+                lambdaCode(body)],
+        a, b,
+        match[same(~(form,{let})),
+            let[fields, tail(arg),
+            let[value, compile(scope)(head(fields)),
+            let[body, compile(~(name(head(arg)),scope))(one(tail(fields))),
+                letCode(value,body)]]],
+        a, b,
+        match[same(~(form,{rec})),
+            let[inner, ~(name(head(arg)),scope),
+            let[fields, tail(arg),
+            let[parts, tail(fields),
+            let[function, compile(~(name(head(fields)),inner))(head(parts)),
+            let[body, compile(inner)(one(tail(parts))),
+                recCode(function,body)]]]]],
+        a, b,
+        match[same(~(form,{match})),
+            let[subject, compile(scope)(head(arg)),
+            let[empty, compile(scope)(head(tail(arg))),
+            let[fields, tail(tail(arg)),
+            let[inner, ~(name(head(tail(fields))),~(name(head(fields)),scope)),
+            let[more, compile(inner)(one(tail(tail(fields)))),
+                matchCode(subject,empty,more)]]]]],
+        a, b,
+            let[operator, compile(scope)(op),
+            let[operand, compile(scope)(arg),
+                applyCode(operator,operand)]]
+        ]]]]]]],
+    a, b,
+        let[left, compile(scope)(first),
+        let[right, compile(scope)(rest),
+            consCode(left,right)]]
+    ]]]]],
+    compile([])
+]]]]]]]
+]]]]]]]]])
+]]]]

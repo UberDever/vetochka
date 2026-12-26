@@ -1,0 +1,7 @@
+program,reads,skips,total_saving,lookup_saving,other_saving
+atom,0,0,0,0,0
+identity,2,0,44,44,0
+shadow,4,2,124,124,0
+map,28,40,1356,1336,20
+closures,17,11,584,572,12
+accessor,47,53,2068,1988,80
