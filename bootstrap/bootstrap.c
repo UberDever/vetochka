@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#if 1 // section: domain
+// #region domain
 
 typedef unsigned char byte;
 
@@ -159,9 +159,9 @@ void debug(const char* file, int line, const char* fmt, ...) {
 #define CELL_MAKE(tag, payload)          ((u16)(((payload) << 3) | (tag)))
 #define CELL_WITH_PAYLOAD(cell, payload) CELL_MAKE(CELL_TAG(cell), (payload))
 
-#endif // section: domain
+// #endregion domain
 
-#if 1 // section: lexer
+// #region lexer
 
 #define TOKEN_TYPE_ITEMS(X, P)                                                                     \
   X(P, LEAF, 0, "~")                                                                               \
@@ -175,8 +175,9 @@ void debug(const char* file, int line, const char* fmt, ...) {
   X(P, FORK, 8, "~(")                                                                              \
   X(P, STRING, 9, "string")                                                                        \
   X(P, BYTES, 10, "bytes")                                                                         \
-  X(P, EOF, 11, "end of input")                                                                    \
-  X(P, ERROR, 12, "invalid token")
+  X(P, INTEGER, 11, "integer")                                                                     \
+  X(P, EOF, 12, "end of input")                                                                    \
+  X(P, ERROR, 13, "invalid token")
 
 DECL_TYPED_ENUM(token_type_t, u8, TOKEN_TYPE, TOKEN_TYPE_ITEMS)
 
@@ -253,9 +254,18 @@ static error_t lexer_advance_utf8(lexer_t* self, const char* context) {
   }
 
   // Exclude overlong sequences, surrogates and code points above U+10FFFF.
-  int min = c == 0xe0 ? 0xa0 : c == 0xf0 ? 0x90 : 0x80;
-  int max = c == 0xed ? 0x9f : c == 0xf4 ? 0x8f : 0xbf;
-  int remaining = c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3;
+  int min = 0x80;
+  int max = 0xbf;
+  int remaining = 1;
+  if (c >= 0xf0) {
+    remaining = 3;
+    if (c == 0xf0) { min = 0x90; }
+    if (c == 0xf4) { max = 0x8f; }
+  } else if (c >= 0xe0) {
+    remaining = 2;
+    if (c == 0xe0) { min = 0xa0; }
+    if (c == 0xed) { max = 0x9f; }
+  }
   while (remaining--) {
     int b = lexer_peek(self, 0);
     if (b == EOF) {
@@ -436,6 +446,17 @@ static error_t lexer_scan_token(lexer_t* self, token_t* out) {
     case '{': out->type.value = TOKEN_TYPE_STRING; return lexer_scan_string(self, out);
     case '.': out->type.value = TOKEN_TYPE_SYMBOL; return lexer_scan_symbol(self);
     default:
+      if (isdigit(c)) {
+        while (isdigit(lexer_peek(self, 0))) {
+          lexer_advance(self);
+        }
+        if (c == '0' && self->pos - out->begin > 1) {
+          errors_push("%zu:%zu: leading zero in integer literal", out->line, out->col);
+          return ERROR_GENERIC;
+        }
+        out->type.value = TOKEN_TYPE_INTEGER;
+        break;
+      }
       if (!lexer_is_identifier_start(c)) {
         return lexer_expected(out->line, out->col, "a v0 token", c);
       }
@@ -460,9 +481,9 @@ error_t lexer_next(lexer_t* self, token_t* out) {
   return ERROR_NIL;
 }
 
-#endif // section: lexer
+// #endregion lexer
 
-#if 1
+// #region parser
 
 typedef struct {
   lexer_t lexer;
@@ -470,7 +491,18 @@ typedef struct {
   size_t output_index; // TODO: use
 } parser_t;
 
+static void parser_debug(parser_t* self) {
+  DEBUG(
+      "%.*s",
+      (int)(self->current.end - self->current.begin),
+      self->lexer.text.data + self->current.begin);
+}
+
+static error_t parser_expression(parser_t* self, size_t* index_out);
+static error_t parser_comma_list(parser_t* self, size_t* index_out);
+
 static error_t parser_expect(parser_t* self, token_type_t type) {
+  error_t err = ERROR_NIL;
   if (self->current.type.value != type.value) {
     errors_push(
         "%zu:%zu: expected %s, got %s",
@@ -480,39 +512,115 @@ static error_t parser_expect(parser_t* self, token_type_t type) {
         token_type_t_str(self->current.type));
     return ERROR_GENERIC;
   }
-
-  return ERROR_NIL;
+  err = lexer_next(&self->lexer, &self->current);
+  return err;
 }
 
-static error_t parser_primary(parser_t* self) {
-  // error_t err = ERROR_NIL;
+static error_t parser_primary(parser_t* self, size_t* index_out) {
+  error_t err = ERROR_NIL;
   if (self->current.type.value == TOKEN_TYPE_IDENTIFIER) {
-    DEBUG(
-        "%.*s",
-        (int)(self->current.end - self->current.begin),
-        self->lexer.text.data + self->current.begin);
+    parser_debug(self);
     return lexer_next(&self->lexer, &self->current);
   }
-  return ERROR_NIL;
+  if (self->current.type.value == TOKEN_TYPE_LEAF) {
+    parser_debug(self);
+    return lexer_next(&self->lexer, &self->current);
+  }
+  if (self->current.type.value == TOKEN_TYPE_BYTES) {
+    parser_debug(self);
+    return lexer_next(&self->lexer, &self->current);
+  }
+  if (self->current.type.value == TOKEN_TYPE_STRING) {
+    parser_debug(self);
+    return lexer_next(&self->lexer, &self->current);
+  }
+  if (self->current.type.value == TOKEN_TYPE_SYMBOL) {
+    parser_debug(self);
+    return lexer_next(&self->lexer, &self->current);
+  }
+  if (self->current.type.value == TOKEN_TYPE_INTEGER) {
+    parser_debug(self);
+    return lexer_next(&self->lexer, &self->current);
+  }
+  if (self->current.type.value == TOKEN_TYPE_LBRACKET) {
+    err = lexer_next(&self->lexer, &self->current);
+    if (err != ERROR_NIL) { return err; }
+    if (self->current.type.value == TOKEN_TYPE_RBRACKET) {
+      parser_debug(self);
+      return lexer_next(&self->lexer, &self->current);
+    }
+    err = parser_comma_list(self, index_out);
+    if (err != ERROR_NIL) { return err; }
+    err = parser_expect(self, (token_type_t){.value = TOKEN_TYPE_RBRACKET});
+    if (err != ERROR_NIL) { return err; }
+    return err;
+  }
+  if (self->current.type.value == TOKEN_TYPE_FORK) {
+    err = lexer_next(&self->lexer, &self->current);
+    if (err != ERROR_NIL) { return err; }
+    size_t lhs = 0;
+    size_t rhs = 0;
+    err = parser_expression(self, &lhs);
+    if (err != ERROR_NIL) { return err; }
+    err = parser_expect(self, (token_type_t){.value = TOKEN_TYPE_COMMA});
+    if (err != ERROR_NIL) { return err; }
+    err = parser_expression(self, &rhs);
+    if (err != ERROR_NIL) { return err; }
+    if (self->current.type.value == TOKEN_TYPE_COMMA) {
+      err = lexer_next(&self->lexer, &self->current);
+      if (err != ERROR_NIL) { return err; }
+    }
+    err = parser_expect(self, (token_type_t){.value = TOKEN_TYPE_RPAREN});
+    return err;
+  }
+
+  if (self->current.type.value != TOKEN_TYPE_LPAREN) {
+    errors_push(
+        "%zu:%zu: expected an expression of some sort, got %s",
+        self->current.line,
+        self->current.col,
+        token_type_t_str(self->current.type));
+    return ERROR_GENERIC;
+  }
+  err = parser_expect(self, (token_type_t){.value = TOKEN_TYPE_LPAREN});
+  if (err != ERROR_NIL) { return err; }
+  err = parser_expression(self, index_out);
+  if (err != ERROR_NIL) { return err; }
+  err = parser_expect(self, (token_type_t){.value = TOKEN_TYPE_RPAREN});
+  return err;
 }
 
-static error_t parser_postfix(parser_t* self) {
-  return parser_primary(self);
+static error_t parser_postfix(parser_t* self, size_t* index_out) {
+  return parser_primary(self, index_out);
 }
 
-static error_t parser_prefix(parser_t* self) {
-  return parser_postfix(self);
+static error_t parser_prefix(parser_t* self, size_t* index_out) {
+  return parser_postfix(self, index_out);
 }
 
-static error_t parser_infix(parser_t* self) {
-  return parser_prefix(self);
+static error_t parser_infix(parser_t* self, size_t* index_out) {
+  return parser_prefix(self, index_out);
 }
 
-static error_t parser_expression(parser_t* self) {
-  return parser_infix(self);
+static error_t parser_expression(parser_t* self, size_t* index_out) {
+  return parser_infix(self, index_out);
 }
 
-static error_t parser_source(parser_t* self) {
+static error_t parser_comma_list(parser_t* self, size_t* index_out __attribute__((unused))) {
+  error_t err = ERROR_NIL;
+  while (1) {
+    size_t item;
+    err = parser_expression(self, &item);
+    if (err != ERROR_NIL) { return err; }
+    if (self->current.type.value != TOKEN_TYPE_COMMA) { break; }
+    err = lexer_next(&self->lexer, &self->current);
+    if (err != ERROR_NIL) { return err; }
+    if (self->current.type.value == TOKEN_TYPE_RBRACKET) { break; }
+  }
+  return err;
+}
+
+static error_t parser_source(parser_t* self, size_t* index_out) {
   if (!self || (!self->lexer.text.data && self->lexer.text.len)) { return ERROR_INVALID_PARAM; }
   error_t err = lexer_next(&self->lexer, &self->current);
   if (err != ERROR_NIL) {
@@ -520,22 +628,23 @@ static error_t parser_source(parser_t* self) {
     return err;
   }
   while (1) {
-    if (lexer_peek(&self->lexer, 0) == EOF) { return ERROR_NIL; }
-    err = parser_expression(self);
+    if (self->current.type.value == TOKEN_TYPE_EOF) { return ERROR_NIL; }
+    err = parser_expression(self, index_out);
+    if (err != ERROR_NIL) { return err; }
   }
   return err;
 }
 
-error_t parser_parse(lexer_t lexer) {
+error_t parser_parse(lexer_t lexer, size_t* index_out) {
   parser_t self = {0};
   self.lexer = lexer;
 
-  return parser_source(&self);
+  return parser_source(&self, index_out);
 }
 
-#endif
+// #endregion parser
 
-#if 1 // section: cells
+// #region cells
 
 typedef struct {
   // TODO:
@@ -592,7 +701,7 @@ error_t cells_alloc_cell(cells_t* self, size_t* next_empty, bool alloc_two) {
   return ERROR_NOMEM;
 }
 
-#endif
+// #endregion cells
 
 int main(int argc, char** argv) {
   errors_clear();
@@ -615,7 +724,8 @@ int main(int argc, char** argv) {
   if (!nob_read_entire_file(root_program, &sb)) { return_defer(false); }
 
   lexer_t lexer = {.text = {(const byte*)sb.items, sb.count}};
-  err = parser_parse(lexer);
+  size_t root = 0;
+  err = parser_parse(lexer, &root);
   if (err != ERROR_NIL) { return_defer(false); }
   // token_t token;
   // do {

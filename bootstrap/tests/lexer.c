@@ -42,6 +42,19 @@ static void test_tokens(void) {
   expect(&lexer, TOKEN_TYPE_EOF, "", 2, 13);
 }
 
+static void test_integers(void) {
+  lexer_t lexer = source("0.to(100), x42\n18446744073709551616");
+  expect(&lexer, TOKEN_TYPE_INTEGER, "0", 1, 1);
+  expect(&lexer, TOKEN_TYPE_SYMBOL, ".to", 1, 2);
+  expect(&lexer, TOKEN_TYPE_LPAREN, "(", 1, 5);
+  expect(&lexer, TOKEN_TYPE_INTEGER, "100", 1, 6);
+  expect(&lexer, TOKEN_TYPE_RPAREN, ")", 1, 9);
+  expect(&lexer, TOKEN_TYPE_COMMA, ",", 1, 10);
+  expect(&lexer, TOKEN_TYPE_IDENTIFIER, "x42", 1, 12);
+  expect(&lexer, TOKEN_TYPE_INTEGER, "18446744073709551616", 2, 1);
+  expect(&lexer, TOKEN_TYPE_EOF, "", 2, 21);
+}
+
 static void test_trivia_and_literals(void) {
   lexer_t lexer = source("# first\r\n#| outer #| inner |#\r|# # second\n"
                          "\t{я{#}💯}~{aB00\r\n ff}# last");
@@ -84,6 +97,7 @@ static void check_diagnostic(const char* text, const char* message) {
 }
 
 static void test_diagnostics(void) {
+  check_diagnostic("042", "1:1: leading zero in integer literal");
   check_diagnostic(".42", "1:2: expected a name or operator after '.', got '4' (0x34)");
   check_diagnostic("\r\n @", "2:2: expected a v0 token, got '@' (0x40)");
   check_diagnostic("~{aa\n 0g}", "2:3: expected a second hex digit, got 'g' (0x67)");
@@ -126,6 +140,7 @@ int main(void) {
   lexer_t empty = {0};
   expect(&empty, TOKEN_TYPE_EOF, "", 1, 1);
   test_tokens();
+  test_integers();
   test_trivia_and_literals();
   test_errors();
   test_diagnostics();
