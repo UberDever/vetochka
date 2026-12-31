@@ -72,7 +72,6 @@ typedef void* opaque_t;
 #define ERROR_NOMEM         -5
 #define ERROR_INTERNAL      -6
 #define ERROR_LEXER         -7
-#define ERROR_PARSER        -8
 
 void debug(const char* file, int line, const char* fmt, ...) NOB_PRINTF_FORMAT(3, 4);
 
@@ -132,9 +131,7 @@ void debug(const char* file, int line, const char* fmt, ...) {
 
 #endif // section: domain
 
-// TODO: I think for bootstrap we should have the whole parser;
-// it is not very expensive, but will help to develop vmeta in v0 more easily
-#if 1 // section: parse
+#if 1 // section: lexer
 
 #define TOKEN_TYPE_ITEMS(X, P)                                                                     \
   X(P, LEAF, 0, "~")                                                                               \
@@ -365,133 +362,7 @@ error_t lexer_next(lexer_t* self, token_t* out) {
   return ERROR_NIL;
 }
 
-typedef struct {
-  lexer_t lexer;
-  token_t current;
-  size_t previous_end;
-  size_t depth;
-  const char* error;
-} parser_t;
-
-static bool parser_fail(parser_t* self, const char* message) {
-  self->error = message;
-  return false;
-}
-
-static bool parser_advance(parser_t* self) {
-  self->previous_end = self->current.end;
-  if (lexer_next(&self->lexer, &self->current) != ERROR_NIL) {
-    return parser_fail(self, self->lexer.error);
-  }
-  return true;
-}
-
-static bool parser_expect(parser_t* self, u8 type, const char* message) {
-  if (self->current.type.value != type) { return parser_fail(self, message); }
-  return parser_advance(self);
-}
-
-// Cell writes are deferred (26.12.26, 18).
-static bool parser_parse_expression(parser_t* self);
-
-static bool parser_parse_fork(parser_t* self) {
-  if (!parser_advance(self)) { return false; } // ~(
-  if (!parser_parse_expression(self)) { return false; }
-  if (!parser_expect(self, TOKEN_TYPE_COMMA, "expected ',' between fork children")) {
-    return false;
-  }
-  if (!parser_parse_expression(self)) { return false; }
-  if (self->current.type.value == TOKEN_TYPE_COMMA && !parser_advance(self)) { return false; }
-  // TODO: Write a fork with the two children in adjacent cells.
-  return parser_expect(self, TOKEN_TYPE_RPAREN, "expected ')' after second fork child");
-}
-
-// Lists and calls share the same comma and trailing-comma rules.
-static bool parser_parse_sequence(parser_t* self) {
-  bool call = self->current.type.value == TOKEN_TYPE_LPAREN;
-  u8 close = call ? TOKEN_TYPE_RPAREN : TOKEN_TYPE_RBRACKET;
-  if (!parser_advance(self)) { return false; }
-  if (self->current.type.value == close) {
-    // TODO: Write ~ for [] or [.$, callee, ~] for an empty call.
-    return parser_advance(self);
-  }
-
-  for (;;) {
-    if (!parser_parse_expression(self)) { return false; }
-    // TODO: Append a list fork, or wrap the callee in [.$, callee, argument].
-    if (self->current.type.value != TOKEN_TYPE_COMMA) { break; }
-    if (!parser_advance(self)) { return false; }
-    if (self->current.type.value == close) { break; }
-  }
-  // TODO: Terminate a list with a leaf.
-  return parser_expect(self, close, call ? "expected ',' or ')'" : "expected ',' or ']'");
-}
-
-static bool parser_parse_primary(parser_t* self) {
-  switch (self->current.type.value) {
-    case TOKEN_TYPE_LEAF:
-      // TODO: Write a leaf.
-      return parser_advance(self);
-    case TOKEN_TYPE_IDENTIFIER:
-      // TODO: Write [.id, ~, spelling].
-      return parser_advance(self);
-    case TOKEN_TYPE_SYMBOL:
-    case TOKEN_TYPE_STRING:
-    case TOKEN_TYPE_BYTES:
-      // TODO: Write a fruit with the symbol, string contents or decoded bytes.
-      return parser_advance(self);
-    case TOKEN_TYPE_FORK: return parser_parse_fork(self);
-    case TOKEN_TYPE_LBRACKET: return parser_parse_sequence(self);
-    case TOKEN_TYPE_LPAREN:
-      if (!parser_advance(self) || !parser_parse_expression(self)) { return false; }
-      return parser_expect(self, TOKEN_TYPE_RPAREN, "expected ')' after expression");
-    default: return parser_fail(self, "expected an expression");
-  }
-}
-
-static bool parser_parse_applications(parser_t* self) {
-  for (;;) {
-    u8 type = self->current.type.value;
-    // Symbol can contain WS on application, but other forms of application cannot
-    bool glued_application = self->previous_end == self->current.begin;
-    if (type != TOKEN_TYPE_SYMBOL && !glued_application) { return true; }
-    switch (type) {
-      case TOKEN_TYPE_LPAREN:
-        if (!parser_parse_sequence(self)) { return false; }
-        break;
-      case TOKEN_TYPE_LBRACKET:
-      case TOKEN_TYPE_STRING:
-      case TOKEN_TYPE_SYMBOL:
-        if (!parser_parse_primary(self)) { return false; }
-        // TODO: Write [.$, callee, argument] and use it as the next callee.
-        break;
-      default: return true;
-    }
-  }
-}
-
-static bool parser_parse_expression(parser_t* self) {
-  if (self->depth >= 512) { return parser_fail(self, "expression nesting limit exceeded"); }
-  ++self->depth;
-  bool ok = parser_parse_primary(self) && parser_parse_applications(self);
-  --self->depth;
-  return ok;
-}
-
-// Initialize with (parser_t){.lexer.text = source}. On error, current is the offending token.
-error_t parser_parse_program(parser_t* self) {
-  if (!self || (!self->lexer.text.data && self->lexer.text.len)) { return ERROR_INVALID_PARAM; }
-  if (!parser_advance(self) || !parser_parse_expression(self)) {
-    return self->lexer.error ? ERROR_LEXER : ERROR_PARSER;
-  }
-  if (self->current.type.value != TOKEN_TYPE_EOF) {
-    self->error = "expected end of input after expression";
-    return ERROR_PARSER;
-  }
-  return ERROR_NIL;
-}
-
-#endif // section: parse
+#endif // section: lexer
 
 #if 1 // section: cells
 
@@ -571,15 +442,14 @@ int main(int argc, char** argv) {
   Nob_String_Builder sb = {0};
   if (!nob_read_entire_file(root_program, &sb)) { return_defer(false); }
 
-  span_cbyte_t source = {(const byte*)sb.items, sb.count};
-  if (show_tokens) {
-    lexer_t lexer = {.text = source};
-    token_t token;
-    do {
-      if (lexer_next(&lexer, &token) != ERROR_NIL) {
-        fprintf(stderr, "%s:%zu:%zu: %s\n", root_program, token.line, token.col, lexer.error);
-        return_defer(false);
-      }
+  lexer_t lexer = {.text = {(const byte*)sb.items, sb.count}};
+  token_t token;
+  do {
+    if (lexer_next(&lexer, &token) != ERROR_NIL) {
+      fprintf(stderr, "%s:%zu:%zu: %s\n", root_program, token.line, token.col, lexer.error);
+      return_defer(false);
+    }
+    if (show_tokens) {
       printf(
           "%zu:%zu\t%s\t[%zu,%zu)\n",
           token.line,
@@ -587,15 +457,8 @@ int main(int argc, char** argv) {
           token_type_t_str(token.type),
           token.begin,
           token.end);
-    } while (token.type.value != TOKEN_TYPE_EOF);
-  } else {
-    parser_t parser = {.lexer.text = source};
-    if (parser_parse_program(&parser) != ERROR_NIL) {
-      token_t token = parser.current;
-      fprintf(stderr, "%s:%zu:%zu: %s\n", root_program, token.line, token.col, parser.error);
-      return_defer(false);
     }
-  }
+  } while (token.type.value != TOKEN_TYPE_EOF);
 
 defer:
   nob_sb_free(sb);

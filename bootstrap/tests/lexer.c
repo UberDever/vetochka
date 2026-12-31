@@ -25,14 +25,14 @@ static void test_tokens(void) {
   expect(&lexer, TOKEN_TYPE_LBRACKET, "[", 1, 9);
   expect(&lexer, TOKEN_TYPE_SYMBOL, ".foo?", 1, 10);
   expect(&lexer, TOKEN_TYPE_COMMA, ",", 1, 15);
-  expect(&lexer, TOKEN_TYPE_NIL, "~", 1, 17);
+  expect(&lexer, TOKEN_TYPE_LEAF, "~", 1, 17);
   expect(&lexer, TOKEN_TYPE_COMMA, ",", 1, 18);
   expect(&lexer, TOKEN_TYPE_SYMBOL, ".*", 1, 20);
   expect(&lexer, TOKEN_TYPE_COMMA, ",", 1, 22);
   expect(&lexer, TOKEN_TYPE_SYMBOL, ".$", 1, 24);
   expect(&lexer, TOKEN_TYPE_RBRACKET, "]", 1, 26);
   expect(&lexer, TOKEN_TYPE_RPAREN, ")", 1, 27);
-  expect(&lexer, TOKEN_TYPE_NIL, "~", 2, 1);
+  expect(&lexer, TOKEN_TYPE_LEAF, "~", 2, 1);
   expect(&lexer, TOKEN_TYPE_LPAREN, "(", 2, 3);
   expect(&lexer, TOKEN_TYPE_IDENTIFIER, "a", 2, 4);
   expect(&lexer, TOKEN_TYPE_RPAREN, ")", 2, 5);
