@@ -4,6 +4,7 @@
 #include "nob.h"
 #include <assert.h>
 #include <ctype.h>
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -71,7 +72,36 @@ typedef void* opaque_t;
 #define ERROR_OVERFLOW      -4
 #define ERROR_NOMEM         -5
 #define ERROR_INTERNAL      -6
-#define ERROR_LEXER         -7
+
+#define ERROR_DEPTH 16
+#define ERROR_WIDTH 256
+
+static struct {
+  char messages[ERROR_DEPTH][ERROR_WIDTH];
+  size_t count;
+} errors;
+
+void errors_clear(void) {
+  errors.count = 0;
+}
+
+void errors_push(const char* fmt, ...) NOB_PRINTF_FORMAT(1, 2);
+
+void errors_push(const char* fmt, ...) {
+  // Keep the original cause if the stack fills up.
+  if (errors.count == ERROR_DEPTH) { return; }
+  va_list args;
+  va_start(args, fmt);
+  int n = vsnprintf(errors.messages[errors.count], ERROR_WIDTH, fmt, args);
+  va_end(args);
+  if (n >= 0) { ++errors.count; }
+}
+
+void errors_print(FILE* stream) {
+  for (size_t i = 0; i < errors.count; ++i) {
+    fprintf(stream, "%s\n", errors.messages[i]);
+  }
+}
 
 void debug(const char* file, int line, const char* fmt, ...) NOB_PRINTF_FORMAT(3, 4);
 
@@ -156,10 +186,10 @@ typedef struct {
   token_type_t type;
 } token_t;
 
+// no explicit lifetime, simply a view over text span
 typedef struct {
   span_cbyte_t text;
   size_t pos, line, col;
-  const char* error;
 } lexer_t;
 
 // Offset zero reads the current byte. EOF is distinct from every byte value.
@@ -182,25 +212,78 @@ static int lexer_advance(lexer_t* self) {
   return c;
 }
 
+static error_t lexer_expected(size_t line, size_t col, const char* expected, int got) {
+  if (got == EOF) {
+    errors_push("%zu:%zu: expected %s, got end of input", line, col, expected);
+  } else if (got >= ' ' && got <= '~') {
+    errors_push("%zu:%zu: expected %s, got '%c' (0x%02X)", line, col, expected, got, (unsigned)got);
+  } else {
+    errors_push("%zu:%zu: expected %s, got byte 0x%02X", line, col, expected, (unsigned)got);
+  }
+  return ERROR_GENERIC;
+}
+
+static error_t lexer_unterminated(
+    const lexer_t* self, const token_t* start, const char* kind, const char* close, size_t depth) {
+  errors_push(
+      "%zu:%zu: unterminated %s opened at %zu:%zu, missing %zu '%s'",
+      self->line,
+      self->col,
+      kind,
+      start->line,
+      start->col,
+      depth,
+      close);
+  return ERROR_GENERIC;
+}
+
 // Only strings and comments can contain non-ASCII source characters.
-static bool lexer_advance_utf8(lexer_t* self) {
+static error_t lexer_advance_utf8(lexer_t* self, const char* context) {
   int c = lexer_advance(self);
-  if (c < 0x80) { return c != EOF; }
-  if (c < 0xc2 || c > 0xf4) { return false; }
+  if (c == EOF) { return lexer_expected(self->line, self->col, "a UTF-8 character", c); }
+  if (c < 0x80) { return ERROR_NIL; }
+  if (c < 0xc2 || c > 0xf4) {
+    errors_push(
+        "%zu:%zu: invalid UTF-8 lead byte 0x%02X in %s",
+        self->line,
+        self->col - 1,
+        (unsigned)c,
+        context);
+    return ERROR_GENERIC;
+  }
 
   // Exclude overlong sequences, surrogates and code points above U+10FFFF.
-  int second = lexer_peek(self, 0);
-  if ((c == 0xe0 && second < 0xa0) || (c == 0xed && second > 0x9f) || (c == 0xf0 && second < 0x90)
-      || (c == 0xf4 && second > 0x8f)) {
-    return false;
-  }
+  int min = c == 0xe0 ? 0xa0 : c == 0xf0 ? 0x90 : 0x80;
+  int max = c == 0xed ? 0x9f : c == 0xf4 ? 0x8f : 0xbf;
   int remaining = c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3;
   while (remaining--) {
     int b = lexer_peek(self, 0);
-    if (b < 0x80 || b > 0xbf) { return false; }
+    if (b == EOF) {
+      errors_push(
+          "%zu:%zu: incomplete UTF-8 in %s, missing %d byte%s",
+          self->line,
+          self->col,
+          context,
+          remaining + 1,
+          remaining ? "s" : "");
+      return ERROR_GENERIC;
+    }
+    if (b < min || b > max) {
+      errors_push(
+          "%zu:%zu: invalid UTF-8 in %s, expected 0x%02X..0x%02X, got 0x%02X",
+          self->line,
+          self->col,
+          context,
+          (unsigned)min,
+          (unsigned)max,
+          (unsigned)b);
+      return ERROR_GENERIC;
+    }
     lexer_advance(self);
+    min = 0x80;
+    max = 0xbf;
   }
-  return true;
+  return ERROR_NIL;
 }
 
 static bool lexer_is_hws(int c) {
@@ -225,10 +308,10 @@ static void lexer_scan_identifier(lexer_t* self) {
   }
 }
 
-static const char* lexer_scan_symbol(lexer_t* self) {
+static error_t lexer_scan_symbol(lexer_t* self) {
   if (lexer_is_identifier_start(lexer_peek(self, 0))) {
     lexer_scan_identifier(self);
-    return NULL;
+    return ERROR_NIL;
   }
 
   size_t start = self->pos;
@@ -236,46 +319,57 @@ static const char* lexer_scan_symbol(lexer_t* self) {
   while ((c = lexer_peek(self, 0)) > 0 && strchr("=+-*/%<>!&|:^", c)) {
     lexer_advance(self);
   }
-  if (self->pos == start) { return "expected a name or operator after '.'"; }
-  if (self->pos == start + 1 && self->text.data[start] == ':') {
-    return "a lone ':' is not a symbol operator";
+  if (self->pos == start) {
+    return lexer_expected(self->line, self->col, "a name or operator after '.'", c);
   }
-  return NULL;
+  if (self->pos == start + 1 && self->text.data[start] == ':') {
+    errors_push(
+        "%zu:%zu: invalid symbol '.:', a lone ':' cannot name an operator",
+        self->line,
+        self->col - 1);
+    return ERROR_GENERIC;
+  }
+  return ERROR_NIL;
 }
 
-static const char* lexer_scan_string(lexer_t* self) {
+static error_t lexer_scan_string(lexer_t* self, const token_t* start) {
   // { was already scanned
   size_t depth = 1;
   while (depth) {
     int c = lexer_peek(self, 0);
-    if (c == EOF) { return "unterminated string"; }
+    if (c == EOF) { return lexer_unterminated(self, start, "string", "}", depth); }
     if (c == '{') { ++depth; }
     if (c == '}') { --depth; }
-    if (!lexer_advance_utf8(self)) { return "invalid UTF-8 in string"; }
+    error_t err = lexer_advance_utf8(self, "string");
+    if (err != ERROR_NIL) { return err; }
   }
-  return NULL;
+  return ERROR_NIL;
 }
 
-static const char* lexer_scan_bytes(lexer_t* self) {
+static error_t lexer_scan_bytes(lexer_t* self, const token_t* start) {
   // { was already scanned
   for (;;) {
     int c = lexer_advance(self);
-    if (c == EOF) { return "unterminated byte array"; }
-    if (c == '}') { return NULL; }
+    if (c == EOF) { return lexer_unterminated(self, start, "byte array", "}", 1); }
+    if (c == '}') { return ERROR_NIL; }
     if (lexer_is_hws(c) || lexer_is_newline(c)) { continue; }
-    if (!isxdigit(c) || !isxdigit(lexer_peek(self, 0))) { return "expected a pair of hex digits"; }
+    if (!isxdigit(c)) { return lexer_expected(self->line, self->col - 1, "a hex byte or '}'", c); }
+    int second = lexer_peek(self, 0);
+    if (!isxdigit(second)) {
+      return lexer_expected(self->line, self->col, "a second hex digit", second);
+    }
     lexer_advance(self);
   }
 }
 
-static const char* lexer_skip_block_comment(lexer_t* self) {
+static error_t lexer_skip_block_comment(lexer_t* self, const token_t* start) {
   // Skip the opening '#|'.
   lexer_advance(self);
   lexer_advance(self);
   size_t depth = 1;
   while (depth) {
     int c = lexer_peek(self, 0);
-    if (c == EOF) { return "unterminated block comment"; }
+    if (c == EOF) { return lexer_unterminated(self, start, "block comment", "|#", depth); }
     if (c == '#' && lexer_peek(self, 1) == '|') {
       ++depth;
       lexer_advance(self);
@@ -284,14 +378,15 @@ static const char* lexer_skip_block_comment(lexer_t* self) {
       --depth;
       lexer_advance(self);
       lexer_advance(self);
-    } else if (!lexer_advance_utf8(self)) {
-      return "invalid UTF-8 in comment";
+    } else {
+      error_t err = lexer_advance_utf8(self, "block comment");
+      if (err != ERROR_NIL) { return err; }
     }
   }
-  return NULL;
+  return ERROR_NIL;
 }
 
-static const char* lexer_skip_trivia(lexer_t* self, token_t* out) {
+static error_t lexer_skip_trivia(lexer_t* self, token_t* out) {
   for (;;) {
     int c = lexer_peek(self, 0);
     while (lexer_is_hws(c) || lexer_is_newline(c)) {
@@ -301,21 +396,22 @@ static const char* lexer_skip_trivia(lexer_t* self, token_t* out) {
 
     // Keep the opening position for diagnostics if this trivia is malformed.
     *out = (token_t){.begin = self->pos, .line = self->line, .col = self->col};
-    if (c != '#') { return NULL; }
+    if (c != '#') { return ERROR_NIL; }
     if (lexer_peek(self, 1) == '|') {
-      const char* error = lexer_skip_block_comment(self);
-      if (error) { return error; }
+      error_t err = lexer_skip_block_comment(self, out);
+      if (err != ERROR_NIL) { return err; }
       continue;
     }
 
     // line comment
     while ((c = lexer_peek(self, 0)) != EOF && !lexer_is_newline(c)) {
-      if (!lexer_advance_utf8(self)) { return "invalid UTF-8 in comment"; }
+      error_t err = lexer_advance_utf8(self, "line comment");
+      if (err != ERROR_NIL) { return err; }
     }
   }
 }
 
-static const char* lexer_scan_token(lexer_t* self, token_t* out) {
+static error_t lexer_scan_token(lexer_t* self, token_t* out) {
   out->type.value = TOKEN_TYPE_COUNT;
   int c = lexer_advance(self);
   switch (c) {
@@ -332,37 +428,112 @@ static const char* lexer_scan_token(lexer_t* self, token_t* out) {
       } else if (lexer_peek(self, 0) == '{') {
         lexer_advance(self);
         out->type.value = TOKEN_TYPE_BYTES;
-        return lexer_scan_bytes(self);
+        return lexer_scan_bytes(self, out);
       } else {
         out->type.value = TOKEN_TYPE_LEAF;
       }
       break;
-    case '{': out->type.value = TOKEN_TYPE_STRING; return lexer_scan_string(self);
+    case '{': out->type.value = TOKEN_TYPE_STRING; return lexer_scan_string(self, out);
     case '.': out->type.value = TOKEN_TYPE_SYMBOL; return lexer_scan_symbol(self);
     default:
-      if (!lexer_is_identifier_start(c)) { return "unexpected character"; }
+      if (!lexer_is_identifier_start(c)) {
+        return lexer_expected(out->line, out->col, "a v0 token", c);
+      }
       out->type.value = TOKEN_TYPE_IDENTIFIER;
       lexer_scan_identifier(self);
   }
-  return NULL;
+  return ERROR_NIL;
 }
 
 // Initialize with (lexer_t){.text = source}. Stop on error or TOKEN_TYPE_EOF.
 error_t lexer_next(lexer_t* self, token_t* out) {
   if (!self || !out || (!self->text.data && self->text.len)) { return ERROR_INVALID_PARAM; }
   if (!self->line) { self->line = self->col = 1; }
-  self->error = lexer_skip_trivia(self, out);
-  if (!self->error) { self->error = lexer_scan_token(self, out); }
+  error_t err = lexer_skip_trivia(self, out);
+  if (err == ERROR_NIL) { err = lexer_scan_token(self, out); }
   out->end = self->pos;
-  if (self->error) {
+  if (err != ERROR_NIL) {
     out->type.value = TOKEN_TYPE_ERROR;
-    return ERROR_LEXER;
+    return err;
   }
   assert(token_type_t_is_valid_raw(out->type.value));
   return ERROR_NIL;
 }
 
 #endif // section: lexer
+
+#if 1
+
+typedef struct {
+  lexer_t lexer;
+  token_t current;
+  size_t output_index; // TODO: use
+} parser_t;
+
+static error_t parser_expect(parser_t* self, token_type_t type) {
+  if (self->current.type.value != type.value) {
+    errors_push(
+        "%zu:%zu: expected %s, got %s",
+        self->current.line,
+        self->current.col,
+        token_type_t_str(type),
+        token_type_t_str(self->current.type));
+    return ERROR_GENERIC;
+  }
+
+  return ERROR_NIL;
+}
+
+static error_t parser_primary(parser_t* self) {
+  // error_t err = ERROR_NIL;
+  if (self->current.type.value == TOKEN_TYPE_IDENTIFIER) {
+    DEBUG(
+        "%.*s",
+        (int)(self->current.end - self->current.begin),
+        self->lexer.text.data + self->current.begin);
+    return lexer_next(&self->lexer, &self->current);
+  }
+  return ERROR_NIL;
+}
+
+static error_t parser_postfix(parser_t* self) {
+  return parser_primary(self);
+}
+
+static error_t parser_prefix(parser_t* self) {
+  return parser_postfix(self);
+}
+
+static error_t parser_infix(parser_t* self) {
+  return parser_prefix(self);
+}
+
+static error_t parser_expression(parser_t* self) {
+  return parser_infix(self);
+}
+
+static error_t parser_source(parser_t* self) {
+  if (!self || (!self->lexer.text.data && self->lexer.text.len)) { return ERROR_INVALID_PARAM; }
+  error_t err = lexer_next(&self->lexer, &self->current);
+  if (err != ERROR_NIL) {
+    errors_push("while parsing source");
+    return err;
+  }
+  while (1) {
+    if (lexer_peek(&self->lexer, 0) == EOF) { return ERROR_NIL; }
+    err = parser_expression(self);
+  }
+  return err;
+}
+
+error_t parser_parse(lexer_t lexer) {
+  parser_t self = {0};
+  self.lexer = lexer;
+
+  return parser_source(&self);
+}
+
+#endif
 
 #if 1 // section: cells
 
@@ -424,11 +595,12 @@ error_t cells_alloc_cell(cells_t* self, size_t* next_empty, bool alloc_two) {
 #endif
 
 int main(int argc, char** argv) {
+  errors_clear();
+  error_t err;
+
   char* root_program = NULL;
-  bool show_tokens = false;
 
   flag_str_var(&root_program, "file", NULL, "v0 source file");
-  flag_bool_var(&show_tokens, "tokens", false, "Print token locations, kinds and byte ranges");
   bool result = flag_parse(argc, argv);
   result = result && root_program != NULL;
 
@@ -443,24 +615,27 @@ int main(int argc, char** argv) {
   if (!nob_read_entire_file(root_program, &sb)) { return_defer(false); }
 
   lexer_t lexer = {.text = {(const byte*)sb.items, sb.count}};
-  token_t token;
-  do {
-    if (lexer_next(&lexer, &token) != ERROR_NIL) {
-      fprintf(stderr, "%s:%zu:%zu: %s\n", root_program, token.line, token.col, lexer.error);
-      return_defer(false);
-    }
-    if (show_tokens) {
-      printf(
-          "%zu:%zu\t%s\t[%zu,%zu)\n",
-          token.line,
-          token.col,
-          token_type_t_str(token.type),
-          token.begin,
-          token.end);
-    }
-  } while (token.type.value != TOKEN_TYPE_EOF);
+  err = parser_parse(lexer);
+  if (err != ERROR_NIL) { return_defer(false); }
+  // token_t token;
+  // do {
+  //   if (lexer_next(&lexer, &token) != ERROR_NIL) {
+  //     errors_push("while lexing %s", root_program);
+  //     return_defer(false);
+  //   }
+  //   if (show_tokens) {
+  //     printf(
+  //         "%zu:%zu\t%s\t[%zu,%zu)\n",
+  //         token.line,
+  //         token.col,
+  //         token_type_t_str(token.type),
+  //         token.begin,
+  //         token.end);
+  //   }
+  // } while (token.type.value != TOKEN_TYPE_EOF);
 
 defer:
+  if (!result) { errors_print(stderr); }
   nob_sb_free(sb);
 
   return !result;

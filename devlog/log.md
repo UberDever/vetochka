@@ -766,3 +766,4 @@ A ref held outside its slot travels with its base.
 
 ### 31.12.26
 - (#syntax #process #decision) Parser-branch. Link to (26.12.26, 20) "Running-root". The user separates the bootstrap parser and its tests onto `codex/feature/bootstrap-parser`. The bootstrap on `uberdever/feature/bootstrapin` stops after lexing. Both branches retain the same lexer and `LEAF` token.
+- (#syntax #decision #evidence) Bootstrap-errors. The user chose a global diagnostic stack and `errors_print(FILE* stream)` to print the original error followed by caller context. The bootstrap retains the first 16 messages with up to 255 bytes each. `bootstrap/tests/lexer.c` checks output order, truncation, overflow and clearing.

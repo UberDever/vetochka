@@ -65,12 +65,61 @@ static void test_errors(void) {
       "{\xed\xa0\x80}", "#\xf4\x90\x80\x80", "#|\xe2\x82", "{\xff}",
   };
   for (size_t i = 0; i < NOB_ARRAY_LEN(invalid); ++i) {
+    errors_clear();
     lexer_t lexer = source(invalid[i]);
     token_t token;
-    assert(lexer_next(&lexer, &token) == ERROR_LEXER);
-    assert(token.type.value == TOKEN_TYPE_ERROR && lexer.error);
+    assert(lexer_next(&lexer, &token) == ERROR_GENERIC);
+    assert(token.type.value == TOKEN_TYPE_ERROR);
+    assert(errors.count == 1);
     assert(token.begin == 0 && token.end > 0 && token.end <= lexer.text.len);
   }
+}
+
+static void check_diagnostic(const char* text, const char* message) {
+  errors_clear();
+  lexer_t lexer = source(text);
+  token_t token;
+  assert(lexer_next(&lexer, &token) == ERROR_GENERIC);
+  assert(errors.count == 1 && !strcmp(errors.messages[0], message));
+}
+
+static void test_diagnostics(void) {
+  check_diagnostic(".42", "1:2: expected a name or operator after '.', got '4' (0x34)");
+  check_diagnostic("\r\n @", "2:2: expected a v0 token, got '@' (0x40)");
+  check_diagnostic("~{aa\n 0g}", "2:3: expected a second hex digit, got 'g' (0x67)");
+  check_diagnostic("~{F", "1:4: expected a second hex digit, got end of input");
+  check_diagnostic("#| #|\n", "2:1: unterminated block comment opened at 1:1, missing 2 '|#'");
+  check_diagnostic("{\xed\xa0}", "1:3: invalid UTF-8 in string, expected 0x80..0x9F, got 0xA0");
+  check_diagnostic("#\xe2\x82", "1:4: incomplete UTF-8 in line comment, missing 1 byte");
+}
+
+static void test_error_stack(void) {
+  errors_clear();
+  lexer_t lexer = source("\n  {");
+  token_t token;
+  assert(lexer_next(&lexer, &token) == ERROR_GENERIC);
+  assert(token.line == 2 && token.col == 3);
+  errors_push("while lexing %s", "test.vf");
+
+  FILE* stream = tmpfile();
+  assert(stream);
+  errors_print(stream);
+  rewind(stream);
+  char line[ERROR_WIDTH + 1];
+  assert(fgets(line, sizeof line, stream));
+  assert(!strcmp(line, "2:4: unterminated string opened at 2:3, missing 1 '}'\n"));
+  assert(fgets(line, sizeof line, stream) && !strcmp(line, "while lexing test.vf\n"));
+  assert(fgetc(stream) == EOF);
+  fclose(stream);
+
+  errors_clear();
+  assert(errors.count == 0);
+  errors_push("%*s", ERROR_WIDTH + 10, "x");
+  assert(strlen(errors.messages[0]) == ERROR_WIDTH - 1);
+  for (size_t i = 1; i <= ERROR_DEPTH; ++i) { errors_push("%zu", i); }
+  assert(errors.count == ERROR_DEPTH);
+  assert(!strcmp(errors.messages[1], "1"));
+  errors_clear();
 }
 
 int main(void) {
@@ -79,5 +128,7 @@ int main(void) {
   test_tokens();
   test_trivia_and_literals();
   test_errors();
+  test_diagnostics();
+  test_error_stack();
   puts("Lexer tests passed");
 }
